@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   db,
   doc,
@@ -48,6 +49,7 @@ import { CheckoutMustTryTab } from '../components/settings/CheckoutMustTryTab';
 import { StaffTab } from '../components/settings/StaffTab';
 import { DataHealthCheckPanel } from '../components/settings/DataHealthCheckPanel';
 import { FixDriversPanel } from '../components/settings/FixDriversPanel';
+import { CityServicesMatrix } from './ServicesByCity';
 import {
   Settings as SettingsIcon,
   Shield,
@@ -127,6 +129,7 @@ export const Settings: React.FC = () => {
   const { adminProfile, isFullAdmin } = useAuth();
   const { showSuccess, showError } = useToast();
   const { refreshCities } = useCity();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [platformName, setPlatformName] = useState('Delivio');
   const [supportPhone, setSupportPhone] = useState('+63 917 123 4567');
@@ -218,7 +221,18 @@ export const Settings: React.FC = () => {
 
   // Sub-Tab Navigation
   type SettingsTab = 'general' | 'checkout' | 'dispatch' | 'taxes' | 'services' | 'staff' | 'tools';
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const validTabs: SettingsTab[] = ['general', 'checkout', 'dispatch', 'taxes', 'services', 'staff', 'tools'];
+  const tabParam = searchParams.get('tab') as SettingsTab | null;
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>(
+    tabParam && validTabs.includes(tabParam) ? tabParam : 'general'
+  );
+
+  useEffect(() => {
+    const param = searchParams.get('tab') as SettingsTab | null;
+    if (param && validTabs.includes(param) && param !== settingsTab) {
+      setSettingsTab(param);
+    }
+  }, [searchParams]);
 
   // Checkout Settings (settings/checkout)
   const [checkoutSettings, setCheckoutSettings] = useState<CheckoutSettings>(DEFAULT_CHECKOUT_SETTINGS);
@@ -1777,7 +1791,14 @@ export const Settings: React.FC = () => {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setSettingsTab(tab.id)}
+              onClick={() => {
+                setSettingsTab(tab.id);
+                if (tab.id === 'general') {
+                  setSearchParams({}, { replace: true });
+                } else {
+                  setSearchParams({ tab: tab.id }, { replace: true });
+                }
+              }}
               className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-extrabold whitespace-nowrap transition-all ${
                 isActive
                   ? 'bg-amber-400 text-black shadow-xs'
@@ -3516,6 +3537,23 @@ export const Settings: React.FC = () => {
               );
             })}
           </div>
+        </div>
+
+        {/* 3. City-Level Service Switches */}
+        <div className="pt-6 border-t border-gray-100 dark:border-zinc-800 space-y-4">
+          <div>
+            <h4 className="text-xs font-extrabold uppercase tracking-wider text-gray-500 dark:text-zinc-400">
+              City Service Switches (<code className="font-mono text-amber-600">cities/&#123;id&#125;.services</code>)
+            </h4>
+            <p className="text-xs text-gray-500 dark:text-zinc-400 mt-0.5">
+              Turn services on or off per coverage city. Effective availability combines the platform switches above with each city switch below.
+            </p>
+          </div>
+
+          <CityServicesMatrix
+            platformServicesOverride={platformServices}
+            embeddedInSettings={true}
+          />
         </div>
       </div>
       )}

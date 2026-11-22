@@ -18,22 +18,18 @@ import { Merchants } from './pages/Merchants';
 import { Riders } from './pages/Riders';
 import { Applications } from './pages/Applications';
 import { DeliveryRates } from './pages/DeliveryRates';
-import { BannersPromos } from './pages/BannersPromos';
 import { Inbox } from './pages/Inbox';
 import { Support } from './pages/Support';
-import { TiersCoins } from './pages/TiersCoins';
-import { Quests } from './pages/Quests';
 import { Notifications } from './pages/Notifications';
 import { Reports } from './pages/Reports';
 import { AuditLog } from './pages/AuditLog';
 import { Settings } from './pages/Settings';
-import { ServicesByCity } from './pages/ServicesByCity';
 import { FraudFlags } from './pages/FraudFlags';
 import { Chats } from './pages/Chats';
 import { CuisinesCategories } from './pages/CuisinesCategories';
 import { PosSales } from './pages/PosSales';
 import { RiderReports } from './pages/RiderReports';
-import { ScheduleSessions } from './pages/ScheduleSessions';
+import { Offers } from './pages/Offers';
 
 export default function App() {
   return (
@@ -56,18 +52,19 @@ export default function App() {
                     <Route path="wallet-transfers" element={<WalletTransfers />} />
                     <Route path="merchants" element={<Merchants />} />
                     <Route path="riders" element={<Riders />} />
-                    <Route path="schedule-sessions" element={<ScheduleSessions />} />
-                    <Route path="quests" element={<Quests />} />
+                    <Route path="schedule-sessions" element={<Navigate to="/offers?tab=schedule" replace />} />
+                    <Route path="quests" element={<Navigate to="/offers?tab=quests" replace />} />
+                    <Route path="offers" element={<Offers />} />
                     <Route path="applications" element={<Applications />} />
                     <Route path="rates" element={<DeliveryRates />} />
-                    <Route path="services-by-city" element={<ServicesByCity />} />
-                    <Route path="banners" element={<BannersPromos />} />
+                    <Route path="services-by-city" element={<Navigate to="/settings?tab=services" replace />} />
+                    <Route path="banners" element={<Navigate to="/categories?tab=banners" replace />} />
                     <Route path="categories" element={<CuisinesCategories />} />
                     <Route path="inbox" element={<Inbox />} />
                     <Route path="chats" element={<Chats />} />
                     <Route path="support" element={<Support />} />
                     <Route path="rider-reports" element={<RiderReports />} />
-                    <Route path="tiers" element={<TiersCoins />} />
+                    <Route path="tiers" element={<Navigate to="/offers?tab=tiers" replace />} />
                     <Route path="notifications" element={<Notifications />} />
                     <Route path="reports" element={<Reports />} />
                     <Route path="pos-sales" element={<PosSales />} />

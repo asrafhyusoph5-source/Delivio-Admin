@@ -6,13 +6,10 @@ import {
   ShoppingBag,
   Users,
   Store,
-  Bike,
   Car,
   FileCheck,
   Coins,
-  Ticket,
   Mail,
-  Award,
   BarChart3,
   ShieldAlert,
   Settings,
@@ -20,14 +17,12 @@ import {
   ChevronRight,
   Sparkles,
   ArrowLeftRight,
-  Layers,
   Headphones,
-  Trophy,
   MessageSquare,
   LayoutGrid,
   CreditCard,
   AlertTriangle,
-  CalendarClock
+  Gift
 } from 'lucide-react';
 import { useBadgeCounts } from '../../context/BadgeCountsContext';
 import { useAuth } from '../../context/AuthContext';
@@ -58,6 +53,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const role = adminProfile?.adminRole || (adminProfile?.role === 'admin' ? 'admin' : 'support');
 
+  const offersBadgeCount = pendingTierEventsCount + pendingSessionClaimsCount;
+
   const navItems = [
     { name: 'Dashboard', path: '/', icon: LayoutDashboard },
     { name: 'Live Map', path: '/map', icon: MapPin },
@@ -72,15 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badgeColor: 'bg-amber-500'
     },
     { name: 'Drivers', path: '/riders', icon: Car },
-    {
-      name: 'Schedule Sessions',
-      path: '/schedule-sessions',
-      icon: CalendarClock,
-      badge: pendingSessionClaimsCount > 0 ? pendingSessionClaimsCount : undefined,
-      badgeColor: 'bg-amber-500'
-    },
     { name: 'Fraud Flags', path: '/flags', icon: ShieldAlert },
-    { name: 'Quests', path: '/quests', icon: Trophy },
     {
       name: 'Applications',
       path: '/applications',
@@ -88,16 +77,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: totalPendingAppsCount > 0 ? totalPendingAppsCount : undefined,
       badgeColor: 'bg-red-500'
     },
-    { name: 'Rates & Fares', path: '/rates', icon: Coins },
-    { name: 'Services by City', path: '/services-by-city', icon: Layers },
+    { name: 'Rates and Fares', path: '/rates', icon: Coins },
     {
-      name: 'Banners & Promos',
-      path: '/banners',
-      icon: Ticket,
+      name: 'App Designer',
+      path: '/categories',
+      icon: LayoutGrid,
       badge: pendingPromoRequestsCount > 0 ? pendingPromoRequestsCount : undefined,
       badgeColor: 'bg-purple-500'
     },
-    { name: 'App Designer', path: '/categories', icon: LayoutGrid },
+    {
+      name: 'Offers',
+      path: '/offers',
+      icon: Gift,
+      badge: offersBadgeCount > 0 ? offersBadgeCount : undefined,
+      badgeColor: 'bg-amber-500'
+    },
     { name: 'Inbox', path: '/inbox', icon: Mail },
     { name: 'Chats', path: '/chats', icon: MessageSquare },
     {
@@ -114,13 +108,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: pendingRiderReportsCount > 0 ? pendingRiderReportsCount : undefined,
       badgeColor: 'bg-red-500'
     },
-    {
-      name: 'Tiers & Coins',
-      path: '/tiers',
-      icon: Award,
-      badge: pendingTierEventsCount > 0 ? pendingTierEventsCount : undefined,
-      badgeColor: 'bg-amber-500'
-    },
     { name: 'Reports', path: '/reports', icon: BarChart3 },
     { name: 'POS Sales', path: '/pos-sales', icon: CreditCard },
     { name: 'Audit Log', path: '/audit', icon: ShieldAlert },
@@ -136,19 +123,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
       '/wallet-transfers',
       '/merchants',
       '/riders',
-      '/schedule-sessions',
       '/flags',
-      '/quests',
       '/applications',
       '/rates',
-      '/services-by-city',
-      '/banners',
       '/categories',
+      '/offers',
       '/inbox',
       '/chats',
       '/support',
       '/rider-reports',
-      '/tiers',
       '/reports',
       '/pos-sales',
       '/audit',

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   db,
   collection,
@@ -11,6 +12,7 @@ import {
 } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { useBadgeCounts } from '../context/BadgeCountsContext';
 import { logAuditEvent } from '../utils/audit';
 import { formatTimestamp, nowTs as getServerTs } from '../utils/date';
 import type {
@@ -35,6 +37,7 @@ import {
 } from '../utils/mainCategories';
 import { ConfirmationModal } from '../components/common/ConfirmationModal';
 import { ReceiptDesignerTab } from '../components/settings/ReceiptDesignerTab';
+import { BannersPromos } from './BannersPromos';
 import {
   Utensils,
   ShoppingBag,
@@ -60,10 +63,11 @@ import {
   LayoutGrid,
   Pencil,
   Printer,
-  Eye
+  Eye,
+  Ticket
 } from 'lucide-react';
 
-type DesignerTab = 'categories' | 'layout' | 'receipts';
+type DesignerTab = 'categories' | 'layout' | 'receipts' | 'banners';
 type GroupKey = 'food' | 'convenience';
 type ImageStatus = 'loading' | 'ok' | 'error';
 
@@ -260,8 +264,22 @@ const ColumnIllustration: React.FC<{ cols: ConvenienceColumnsCount; selected: bo
 export const CuisinesCategories: React.FC = () => {
   const { adminProfile } = useAuth();
   const { showSuccess, showError } = useToast();
+  const { pendingPromoRequestsCount } = useBadgeCounts();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [activeTab, setActiveTab] = useState<DesignerTab>('categories');
+  const validDesignerTabs: DesignerTab[] = ['categories', 'layout', 'receipts', 'banners'];
+  const initialTabParam = searchParams.get('tab') as DesignerTab | null;
+  const [activeTab, setActiveTab] = useState<DesignerTab>(
+    initialTabParam && validDesignerTabs.includes(initialTabParam) ? initialTabParam : 'categories'
+  );
+
+  useEffect(() => {
+    const param = searchParams.get('tab') as DesignerTab | null;
+    if (param && validDesignerTabs.includes(param) && param !== activeTab) {
+      setActiveTab(param);
+      setSavedBanner(false);
+    }
+  }, [searchParams]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
@@ -445,7 +463,19 @@ export const CuisinesCategories: React.FC = () => {
       ? hasCategoryChanges
       : activeTab === 'layout'
       ? hasLayoutChanges
-      : hasReceiptChanges;
+      : activeTab === 'receipts'
+      ? hasReceiptChanges
+      : false;
+
+  const setTabAndSyncUrl = (nextTab: DesignerTab) => {
+    setActiveTab(nextTab);
+    setSavedBanner(false);
+    if (nextTab === 'categories') {
+      setSearchParams({}, { replace: true });
+    } else {
+      setSearchParams({ tab: nextTab }, { replace: true });
+    }
+  };
 
   const handleRequestTabSwitch = (nextTab: DesignerTab) => {
     if (nextTab === activeTab) return;
@@ -453,8 +483,7 @@ export const CuisinesCategories: React.FC = () => {
       setPendingTabSwitch(nextTab);
       return;
     }
-    setActiveTab(nextTab);
-    setSavedBanner(false);
+    setTabAndSyncUrl(nextTab);
   };
 
   const filteredList = useMemo(() => {
@@ -1104,6 +1133,7 @@ export const CuisinesCategories: React.FC = () => {
             </div>
           </div>
 
+          {activeTab !== 'banners' && (
           <div className="flex flex-wrap items-center gap-2 max-w-full">
             {activeTab === 'receipts' && (
               <button
@@ -1152,9 +1182,10 @@ export const CuisinesCategories: React.FC = () => {
               <span>Save</span>
             </button>
           </div>
+          )}
         </div>
 
-        {/* Three Primary Tabs: Categories, Shop layout, Receipts (wraps cleanly on phones) */}
+        {/* Four Primary Tabs: Categories, Shop layout, Receipts, Banners and Promos */}
         <div className="flex flex-wrap items-center gap-2 mt-3 pt-2.5 border-t border-gray-200/70 dark:border-zinc-800/80 max-w-full">
           <button
             type="button"
@@ -1216,6 +1247,24 @@ export const CuisinesCategories: React.FC = () => {
                 title="Unsaved changes"
                 aria-label="Unsaved changes"
               />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleRequestTabSwitch('banners')}
+            className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+              activeTab === 'banners'
+                ? 'bg-gray-900 text-white dark:bg-amber-400 dark:text-black shadow-xs'
+                : 'text-gray-600 dark:text-zinc-400 hover:bg-gray-200/60 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <Ticket className="w-3.5 h-3.5" />
+            <span>Banners and Promos</span>
+            {pendingPromoRequestsCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-purple-500 text-white tabular-nums">
+                {pendingPromoRequestsCount}
+              </span>
             )}
           </button>
         </div>
@@ -1893,7 +1942,7 @@ export const CuisinesCategories: React.FC = () => {
             </div>
           </div>
         </div>
-      ) : (
+      ) : activeTab === 'receipts' ? (
         /* ======================== RECEIPTS TAB ======================== */
         <ReceiptDesignerTab
           receiptConfig={receiptConfig}
@@ -1904,6 +1953,9 @@ export const CuisinesCategories: React.FC = () => {
           loading={loading}
           previewRef={receiptPreviewRef}
         />
+      ) : (
+        /* ======================== BANNERS AND PROMOS TAB ======================== */
+        <BannersPromos />
       )}
 
       {/* Add Category Modal */}
@@ -2077,8 +2129,7 @@ export const CuisinesCategories: React.FC = () => {
             const target = pendingTabSwitch;
             setPendingTabSwitch(null);
             if (target) {
-              setActiveTab(target);
-              setSavedBanner(false);
+              setTabAndSyncUrl(target);
             }
           }}
           title="Leave tab with unsaved changes?"

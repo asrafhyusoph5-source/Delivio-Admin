@@ -105,22 +105,31 @@ interface ImpactModalState {
 }
 
 interface CityServicesMatrixProps {
-  filterCityId?: string; // If set, only renders for this specific city (for Rates & Fares tab)
+  filterCityId?: string;
+  platformServicesOverride?: Record<string, boolean>;
+  embeddedInSettings?: boolean;
 }
 
-export const CityServicesMatrix: React.FC<CityServicesMatrixProps> = ({ filterCityId }) => {
+export const CityServicesMatrix: React.FC<CityServicesMatrixProps> = ({
+  filterCityId,
+  platformServicesOverride,
+  embeddedInSettings = false
+}) => {
   const { cities, refreshCities } = useCity();
   const { adminProfile } = useAuth();
   const { showSuccess, showError } = useToast();
 
-  const [platformServices, setPlatformServices] = useState<Record<string, boolean>>({
+  const [fetchedPlatformServices, setFetchedPlatformServices] = useState<Record<string, boolean>>({
     food: true,
     convenience: true,
     parcel: true,
     pabili: true,
+    request_rider: true,
     taxi: true
   });
   const [loadingPlatform, setLoadingPlatform] = useState(true);
+
+  const platformServices = platformServicesOverride || fetchedPlatformServices;
 
   // Search / city filter
   const [searchQuery, setSearchQuery] = useState('');
@@ -132,19 +141,24 @@ export const CityServicesMatrix: React.FC<CityServicesMatrixProps> = ({ filterCi
   const [notifyAffected, setNotifyAffected] = useState(true);
   const [submittingChange, setSubmittingChange] = useState(false);
 
-  // Fetch platform-level switch states from settings/platform
+  // Fetch platform-level switch states from settings/platform when not provided by parent
   const fetchPlatformSettings = async () => {
+    if (platformServicesOverride) {
+      setLoadingPlatform(false);
+      return;
+    }
     try {
       setLoadingPlatform(true);
       const platSnap = await getDoc(doc(db, 'settings', 'platform'));
       if (platSnap.exists()) {
         const dt = platSnap.data();
         if (dt.services) {
-          setPlatformServices({
+          setFetchedPlatformServices({
             food: dt.services.food !== false,
             convenience: dt.services.convenience !== false,
             parcel: dt.services.parcel !== false,
             pabili: dt.services.pabili !== false,
+            request_rider: dt.services.request_rider !== false,
             taxi: dt.services.taxi !== false
           });
         }
@@ -158,7 +172,7 @@ export const CityServicesMatrix: React.FC<CityServicesMatrixProps> = ({ filterCi
 
   useEffect(() => {
     fetchPlatformSettings();
-  }, []);
+  }, [Boolean(platformServicesOverride)]);
 
   // Filtered cities list
   const displayCities = useMemo(() => {
@@ -419,7 +433,7 @@ export const CityServicesMatrix: React.FC<CityServicesMatrixProps> = ({ filterCi
         </button>
       </div>
 
-      {/* Global Platform Legend Card */}
+      {/* Global Platform Governance Notice */}
       <div className="bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/60 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs">
         <div className="flex items-start gap-3">
           <Info className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
@@ -429,35 +443,37 @@ export const CityServicesMatrix: React.FC<CityServicesMatrixProps> = ({ filterCi
             </h4>
             <p className="text-amber-800/90 dark:text-amber-300/80 mt-0.5 leading-relaxed">
               A service is <strong>Operative (Effective ON)</strong> only when both the{' '}
-              <strong className="underline">Global Platform Switch</strong> (Settings &gt; Platform) and the{' '}
+              <strong className="underline">Global Platform Switch</strong>{' '}
+              {embeddedInSettings ? '(above)' : '(Settings > Service Switches)'} and the{' '}
               <strong className="underline">City Switch</strong> are enabled. Disabling a city switch automatically closes affected merchant shops and locks dispatch offers for drivers in that city.
             </p>
           </div>
         </div>
 
-        {/* Global Platform Switches Overview */}
-        <div className="flex items-center gap-2 flex-wrap bg-white dark:bg-zinc-900 p-2.5 rounded-xl border border-amber-200 dark:border-amber-900/50">
-          <span className="text-[10px] font-black uppercase tracking-wider text-gray-400 mr-1">
-            Global:
-          </span>
-          {CITY_SERVICES_LIST.map((srv) => {
-            const isGlobalOn = platformServices[srv.id] !== false;
-            return (
-              <span
-                key={srv.id}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold ${
-                  isGlobalOn
-                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                    : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
-                }`}
-                title={`Platform global switch for ${srv.label}: ${isGlobalOn ? 'Active' : 'Turned OFF'}`}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${isGlobalOn ? 'bg-emerald-500' : 'bg-red-500'}`} />
-                {srv.label.replace('Delivio ', '')}
-              </span>
-            );
-          })}
-        </div>
+        {!embeddedInSettings && (
+          <div className="flex items-center gap-2 flex-wrap bg-white dark:bg-zinc-900 p-2.5 rounded-xl border border-amber-200 dark:border-amber-900/50">
+            <span className="text-[10px] font-black uppercase tracking-wider text-gray-400 mr-1">
+              Global:
+            </span>
+            {CITY_SERVICES_LIST.map((srv) => {
+              const isGlobalOn = platformServices[srv.id] !== false;
+              return (
+                <span
+                  key={srv.id}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                    isGlobalOn
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                      : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
+                  }`}
+                  title={`Platform global switch for ${srv.label}: ${isGlobalOn ? 'Active' : 'Turned OFF'}`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${isGlobalOn ? 'bg-emerald-500' : 'bg-red-500'}`} />
+                  {srv.label.replace('Delivio ', '')}
+                </span>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Main City-by-Service Matrix Table */}

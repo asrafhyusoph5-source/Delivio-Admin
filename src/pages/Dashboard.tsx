@@ -725,7 +725,7 @@ export const Dashboard: React.FC = () => {
             </div>
 
             <div
-              onClick={() => navigate('/tiers')}
+              onClick={() => navigate('/offers?tab=tiers')}
               className="p-3 rounded-xl bg-gray-50 dark:bg-zinc-850 hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer flex items-center justify-between"
             >
               <div className="flex items-center gap-3">

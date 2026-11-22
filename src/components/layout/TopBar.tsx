@@ -302,7 +302,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <div
                     onClick={() => {
                       setShowNotifications(false);
-                      navigate('/banners');
+                      navigate('/categories?tab=banners');
                     }}
                     className="flex items-start gap-3 p-2.5 rounded-xl bg-purple-50 dark:bg-purple-950/30 border border-purple-200/50 dark:border-purple-900/30 cursor-pointer hover:bg-purple-100/60 transition-colors"
                   >
