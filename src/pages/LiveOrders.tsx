@@ -559,8 +559,87 @@ export const SplitLinksView: React.FC<{
 };
 
 export const RiderPayBreakdownCard: React.FC<{ order: Order }> = ({ order }) => {
+  const quote = order.riderQuote;
   const earning = order.riderEarning;
   const estimate = order.riderFeeEstimate;
+
+  if (quote) {
+    const pickupKm = Number(quote.pickupKm || 0);
+    const pickupFee = Number(quote.pickupFee || 0);
+    const deliveryFee = Number(quote.deliveryFee || 0);
+    const batchIndex = Number(quote.batchIndex || 1);
+    const commissionRate = Number(quote.commissionRate || 0);
+    const commissionAmount = Number(quote.commissionAmount || 0);
+    const gross = Number(quote.gross || 0);
+    const net = Number(quote.net || 0);
+    const tip = Number(order.fees?.tip || order.pricing?.tip || 0);
+    const lateTip = Number(order.lateTip || order.fees?.lateTip || 0);
+
+    return (
+      <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 space-y-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-bold text-amber-950 dark:text-amber-200">
+            <Car className="w-4 h-4 text-amber-600" />
+            <span>Rider Quote Breakdown</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">
+              Batch #{batchIndex}
+            </span>
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+              riderQuote
+            </span>
+          </div>
+        </div>
+
+        <div className="space-y-1.5 text-gray-600 dark:text-zinc-300 pt-1">
+          <div className="flex justify-between">
+            <span className="text-gray-500">
+              Pick Up Fee ({pickupKm.toFixed(2)} km{batchIndex > 1 ? ' · Batch #2+ ₱0' : ''})
+            </span>
+            <span className="font-semibold text-gray-900 dark:text-white">₱{pickupFee.toFixed(2)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-gray-500">Delivery Fee</span>
+            <span className="font-semibold text-gray-900 dark:text-white">₱{deliveryFee.toFixed(2)}</span>
+          </div>
+          <div className="flex justify-between pt-1 border-t border-amber-200/60 dark:border-amber-800/40 font-semibold text-gray-800 dark:text-zinc-200">
+            <span>Gross Rider Pay</span>
+            <span>₱{gross.toFixed(2)}</span>
+          </div>
+          <div className="flex justify-between text-rose-600 dark:text-rose-400 font-semibold">
+            <span>Platform Commission ({commissionRate}%)</span>
+            <span>-₱{commissionAmount.toFixed(2)}</span>
+          </div>
+          {tip > 0 && (
+            <div className="flex justify-between text-emerald-600 font-semibold">
+              <span>Customer Tip (100% to rider)</span>
+              <span>+₱{tip.toFixed(2)}</span>
+            </div>
+          )}
+          {lateTip > 0 && (
+            <div className="flex justify-between text-amber-600 font-semibold">
+              <span>Late Tip</span>
+              <span>+₱{lateTip.toFixed(2)}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="pt-2 border-t border-amber-200 dark:border-amber-800/60 flex justify-between items-center font-bold text-sm">
+          <span className="text-gray-900 dark:text-white">Net Rider Payout (ex. tip)</span>
+          <span className="text-amber-700 dark:text-amber-300 text-base font-extrabold">
+            ₱{net.toFixed(2)}
+          </span>
+        </div>
+        {quote.calculatedAt && (
+          <div className="text-[10px] text-gray-500 dark:text-zinc-400">
+            Quoted at: {formatTimestamp(quote.calculatedAt)}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   const isFinal = Boolean(earning && (earning.total || earning.bookingFee || earning.pickupFee));
   const data = isFinal ? earning : estimate;
 
@@ -994,6 +1073,8 @@ export const LiveOrders: React.FC = () => {
             riderFeeFixed: data.riderFeeFixed,
             noCash: Boolean(data.noCash),
             riderFeeEstimate: data.riderFeeEstimate,
+            pricing: data.pricing || null,
+            riderQuote: data.riderQuote || null,
             createdAt: data.createdAt,
             updatedAt: data.updatedAt,
             pickedUpAt: data.pickedUpAt,
@@ -2308,6 +2389,11 @@ export const LiveOrders: React.FC = () => {
                               order={order}
                               onClickBatch={() => setViewMode('batches')}
                             />
+                            {order.riderQuote && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-300 text-[10px] font-bold">
+                                Quote net ₱{Number(order.riderQuote.net || 0).toFixed(2)} (#{order.riderQuote.batchIndex || 1})
+                              </span>
+                            )}
                           </div>
                         ) : (
                           <div className="space-y-1">
@@ -2343,7 +2429,13 @@ export const LiveOrders: React.FC = () => {
                         )}
                       </td>
                       <td className="px-4 py-3 font-bold text-gray-900 dark:text-white">
-                        ₱{Number(order.fees?.total || 0).toFixed(2)}
+                        <div>₱{Number(order.fees?.total || 0).toFixed(2)}</div>
+                        {order.pricing && (
+                          <div className="text-[10px] font-semibold text-gray-500 dark:text-zinc-400 whitespace-nowrap">
+                            v{order.pricing.ratesVersion ?? 0} &bull;{' '}
+                            {order.pricing.payer === 'merchant' ? 'Merchant pays' : 'Customer pays'}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-gray-500 dark:text-zinc-400 whitespace-nowrap">
                         {formatRelativeTime(order.createdAt)}
@@ -3683,7 +3775,86 @@ export const LiveOrders: React.FC = () => {
                 </div>
               </div>
 
-              {/* Rider Pay Breakdown (Pickup fee, Booking fee, Special radius extra, Tips) */}
+              {/* Schema 2 Pricing Snapshot & Rates Version */}
+              {selectedOrder.pricing && (
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-zinc-800">
+                    <span className="font-extrabold text-gray-900 dark:text-white uppercase tracking-wider text-[11px]">
+                      Pricing Snapshot
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 text-[10px] font-bold">
+                        Rates v{selectedOrder.pricing.ratesVersion ?? 0}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-gray-200 dark:bg-zinc-800 text-gray-700 dark:text-zinc-300 text-[10px] font-bold">
+                        Schema {selectedOrder.pricing.schema ?? 2}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-gray-600 dark:text-zinc-300">
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">Service key:</span>
+                      <span className="font-mono font-bold text-gray-900 dark:text-white">
+                        {selectedOrder.pricing.serviceKey || selectedOrder.serviceType}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">Vehicle:</span>
+                      <span className="font-bold text-gray-900 dark:text-white">
+                        {selectedOrder.pricing.vehicle || '—'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">Fee payer:</span>
+                      <span className="font-bold capitalize text-gray-900 dark:text-white">
+                        {selectedOrder.pricing.payer || 'customer'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">Merchant comm.:</span>
+                      <span className="font-bold text-amber-600">
+                        {selectedOrder.pricing.merchantCommissionRate ?? 0}%
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">Items subtotal:</span>
+                      <span className="font-semibold">
+                        ₱{Number(selectedOrder.pricing.itemsSubtotal || 0).toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">Delivery fee:</span>
+                      <span className="font-semibold">
+                        ₱{Number(selectedOrder.pricing.deliveryFee || 0).toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">Service fee:</span>
+                      <span className="font-semibold">
+                        ₱{Number(selectedOrder.pricing.serviceFee || 0).toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">VAT:</span>
+                      <span className="font-semibold">
+                        ₱{Number(selectedOrder.pricing.vat || 0).toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">Tip:</span>
+                      <span className="font-semibold">
+                        ₱{Number(selectedOrder.pricing.tip || 0).toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between font-extrabold text-gray-900 dark:text-white">
+                      <span>Snapshot total:</span>
+                      <span>₱{Number(selectedOrder.pricing.total || 0).toFixed(2)}</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Rider Pay Breakdown / Rider Quote (Pickup fee, Delivery fee, Commission, Tips) */}
               <RiderPayBreakdownCard order={selectedOrder} />
 
               {/* Timeline from statusHistory */}

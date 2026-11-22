@@ -1,205 +1,318 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import {
   db,
   collection,
-  getDocs,
   doc,
   getDoc,
+  getDocs,
   setDoc,
-  updateDoc,
-  deleteField,
-  Timestamp
+  updateDoc
 } from '../firebase';
 import { useCity } from '../context/CityContext';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { logAuditEvent } from '../utils/audit';
 import { nowTs } from '../utils/date';
-import type {
-  City,
-  DeliveryRatesConfig,
-  ServiceRates,
-  OrderServiceType,
-  DeliveryServiceType,
-  TaxiVehicleRates,
-  RiderPayConfig,
-  DispatchSettings,
-  DeliveryOptionType,
-  ParcelVehicleType,
-  ParcelVehicleRates,
-  ParcelRatesByVehicle
-} from '../types';
 import {
-  VEHICLE_TYPES,
-  VEHICLE_LABELS,
-  DEFAULT_TAXI_RATES,
-  DEFAULT_RIDER_PAY,
+  DEFAULT_COMMISSION_SETTINGS,
   DEFAULT_DISPATCH_SETTINGS,
+  VEHICLE_TYPES,
   type VehicleType
 } from '../constants';
+import type {
+  City,
+  CommissionSettings,
+  DeliveryOptionType,
+  DispatchSettings,
+  PlatformVatConfig
+} from '../types';
 import {
-  Coins,
-  MapPin,
-  Plus,
-  Edit,
-  Power,
-  Calculator,
-  Save,
-  Loader2,
-  Check,
+  buildLegacyToV2Migration,
+  countEmptyDraftFields,
+  createEmptyServicesDraft,
+  DEFAULT_SCHEMA2_SERVICES,
+  parseDocToDraftServices,
+  resolveDraftToSchema2Services,
+  servicesToDraft,
+  simulatePricingV2,
+  type DeliveryRatesV2ServicesDraft,
+  type MigrationPreviewRow,
+  type NullableNum,
+  type ParcelSubVehicle,
+  type ParcelVehicleRatesV2Draft,
+  type Schema2ServiceKey,
+  type ServiceRatesV2Draft,
+  type TaxiVehicleRatesV2Draft
+} from '../utils/pricingV2';
+import {
   AlertTriangle,
-  X,
-  Layers,
-  Sparkles,
-  Car,
+  ArrowRight,
   Bike,
-  Clock,
-  ShieldCheck,
-  DollarSign,
+  Calculator,
+  Car,
+  Check,
+  CheckCircle2,
+  Coins,
+  Edit,
+  Loader2,
+  MapPin,
+  Package,
   Percent,
+  Plus,
+  Power,
+  RefreshCw,
+  Save,
+  ShieldAlert,
+  ShoppingBag,
+  Sparkles,
+  Store,
+  Truck,
+  Utensils,
   Wallet,
-  HelpCircle,
-  Navigation,
-  Info,
-  ArrowUpRight,
-  UserCheck
+  Zap
 } from 'lucide-react';
 import { ConfirmationModal } from '../components/common/ConfirmationModal';
 
-const DELIVERY_SERVICES: DeliveryServiceType[] = [
-  'food',
-  'convenience',
-  'parcel',
-  'pabili',
-  'request_rider'
+type MainTab = 'delivery' | 'commission' | 'simulator';
+
+const SERVICE_META: {
+  key: Schema2ServiceKey;
+  label: string;
+  subtitle: string;
+  pickupTitle: string;
+  serviceFeeWho: string;
+  serviceFeePercentHint: string;
+  supportsFreeDelivery: boolean;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  {
+    key: 'food',
+    label: 'Delivio Food',
+    subtitle: 'Restaurant food & meal ordering',
+    pickupTitle: 'Pick Up Fee Merchant (rider to the shop, paid by the platform)',
+    serviceFeeWho: 'charged to the customer',
+    serviceFeePercentHint: '% of (items subtotal + delivery fee)',
+    supportsFreeDelivery: true,
+    icon: Utensils
+  },
+  {
+    key: 'convenience',
+    label: 'Delivio Mart',
+    subtitle: 'Convenience store & grocery delivery',
+    pickupTitle: 'Pick Up Fee Merchant (rider to the shop, paid by the platform)',
+    serviceFeeWho: 'charged to the customer',
+    serviceFeePercentHint: '% of (items subtotal + delivery fee)',
+    supportsFreeDelivery: true,
+    icon: ShoppingBag
+  },
+  {
+    key: 'parcel',
+    label: 'Delivio Parcel',
+    subtitle: 'Courier pickup & drop-off by Motorcycle or Sedan',
+    pickupTitle: 'Pick Up Fee Customer (rider to the customer, paid by the platform)',
+    serviceFeeWho: 'charged to the customer',
+    serviceFeePercentHint: '% of delivery fee',
+    supportsFreeDelivery: false,
+    icon: Package
+  },
+  {
+    key: 'pabili',
+    label: 'Delivio Pabili',
+    subtitle: 'Custom store buying & errand assistance',
+    pickupTitle: 'Pick Up Fee Merchant (rider to the shop, paid by the platform)',
+    serviceFeeWho: 'charged to the customer',
+    serviceFeePercentHint: '% of (items subtotal + delivery fee)',
+    supportsFreeDelivery: true,
+    icon: Bike
+  },
+  {
+    key: 'instant',
+    label: 'Delivio Instant',
+    subtitle: 'Merchant-requested point-to-point rider dispatch',
+    pickupTitle: 'Pick Up Fee Merchant (rider to the shop, paid by the platform)',
+    serviceFeeWho: 'charged to the merchant',
+    serviceFeePercentHint: '% of delivery fee',
+    supportsFreeDelivery: false,
+    icon: Zap
+  },
+  {
+    key: 'taxi',
+    label: 'Delivio Taxi',
+    subtitle: 'Passenger ride-hailing per vehicle type',
+    pickupTitle: 'Pick Up Fee Customer (rider to the customer, paid by the platform)',
+    serviceFeeWho: 'charged to the customer',
+    serviceFeePercentHint: '% of delivery fee',
+    supportsFreeDelivery: false,
+    icon: Car
+  }
 ];
 
-const DEFAULT_SERVICE_RATES: ServiceRates = {
-  baseFare: 45,
-  includedKm: 2,
-  perKm: 12,
-  minFee: 45,
-  maxFee: 350,
-  serviceFeeType: 'flat',
-  serviceFee: 10,
-  serviceFeeMin: 0,
-  serviceFeeMax: 0
-};
-
-const DEFAULT_PARCEL_VEHICLE_RATES: ParcelVehicleRates = {
-  baseFare: 40,
-  includedKm: 2,
-  perKm: 10,
-  minFee: 40,
-  maxFee: 350,
-  serviceFeeType: 'flat',
-  serviceFee: 10,
-  serviceFeeMin: 0,
-  serviceFeeMax: 0,
-  driverShare: 80,
-  maxWeightKg: 20,
-  peakEnabled: false,
-  peakMultiplier: 1.2,
-  nightEnabled: false,
-  nightFlat: 25
-};
-
-function sanitizeParcelVehicleRates(
-  raw: any,
-  defaultWeightKg: number,
-  fallbackCommission: number,
-  fallbackSurcharges?: { peak?: { enabled?: boolean; multiplier?: number }; night?: { enabled?: boolean; flat?: number } }
-): ParcelVehicleRates {
-  return {
-    baseFare: Number(raw?.baseFare ?? DEFAULT_PARCEL_VEHICLE_RATES.baseFare) || 0,
-    includedKm: Number(raw?.includedKm ?? DEFAULT_PARCEL_VEHICLE_RATES.includedKm) || 0,
-    perKm: Number(raw?.perKm ?? DEFAULT_PARCEL_VEHICLE_RATES.perKm) || 0,
-    minFee: Number(raw?.minFee ?? DEFAULT_PARCEL_VEHICLE_RATES.minFee) || 0,
-    maxFee: Number(raw?.maxFee ?? DEFAULT_PARCEL_VEHICLE_RATES.maxFee) || 0,
-    serviceFeeType: raw?.serviceFeeType === 'percent' ? 'percent' : 'flat',
-    serviceFee: Number(raw?.serviceFee ?? DEFAULT_PARCEL_VEHICLE_RATES.serviceFee) || 0,
-    serviceFeeMin: Number(raw?.serviceFeeMin ?? 0) || 0,
-    serviceFeeMax: Number(raw?.serviceFeeMax ?? 0) || 0,
-    driverShare: Number(raw?.driverShare ?? fallbackCommission ?? 80),
-    maxWeightKg: Number(raw?.maxWeightKg ?? defaultWeightKg) || defaultWeightKg,
-    peakEnabled: Boolean(raw?.peakEnabled ?? raw?.peak?.enabled ?? fallbackSurcharges?.peak?.enabled ?? false),
-    peakMultiplier: Number(raw?.peakMultiplier ?? raw?.peak?.multiplier ?? fallbackSurcharges?.peak?.multiplier ?? 1.2) || 1.2,
-    nightEnabled: Boolean(raw?.nightEnabled ?? raw?.night?.enabled ?? fallbackSurcharges?.night?.enabled ?? false),
-    nightFlat: Number(raw?.nightFlat ?? raw?.night?.flat ?? fallbackSurcharges?.night?.flat ?? 25) || 0
-  };
+interface CityMigrationPlan {
+  cityId: string;
+  cityName: string;
+  alreadySchema2: boolean;
+  currentVersion: number;
+  selected: boolean;
+  rows: MigrationPreviewRow[];
+  migratedServices: ReturnType<typeof buildLegacyToV2Migration>['migratedServices'];
 }
 
-function normalizeParcelConfig(
-  rawParcel: any,
-  fallbackCommission: number,
-  fallbackSurcharges?: { peak?: { enabled?: boolean; multiplier?: number }; night?: { enabled?: boolean; flat?: number } }
-): { parcel: ParcelRatesByVehicle; migrated: boolean; sedanConfigured: boolean } {
-  if (rawParcel && typeof rawParcel === 'object' && rawParcel.motorcycle && typeof rawParcel.motorcycle === 'object') {
-    const moto = sanitizeParcelVehicleRates(rawParcel.motorcycle, 20, fallbackCommission, fallbackSurcharges);
-    const hasSedan = Boolean(rawParcel.sedan && typeof rawParcel.sedan === 'object' && 'baseFare' in rawParcel.sedan);
-    const sedan = hasSedan
-      ? sanitizeParcelVehicleRates(rawParcel.sedan, 100, moto.driverShare ?? fallbackCommission, fallbackSurcharges)
-      : { ...moto, maxWeightKg: 100 };
-    return {
-      parcel: { motorcycle: moto, sedan },
-      migrated: false,
-      sedanConfigured: hasSedan
-    };
-  }
-
-  if (
-    rawParcel &&
-    typeof rawParcel === 'object' &&
-    ('baseFare' in rawParcel || 'perKm' in rawParcel || 'minFee' in rawParcel)
-  ) {
-    const moto = sanitizeParcelVehicleRates(rawParcel, 20, fallbackCommission, fallbackSurcharges);
-    return {
-      parcel: {
-        motorcycle: moto,
-        sedan: { ...moto, maxWeightKg: 100 }
-      },
-      migrated: true,
-      sedanConfigured: false
-    };
-  }
-
-  const moto = sanitizeParcelVehicleRates(null, 20, fallbackCommission, fallbackSurcharges);
-  return {
-    parcel: {
-      motorcycle: moto,
-      sedan: { ...moto, maxWeightKg: 100 }
-    },
-    migrated: false,
-    sedanConfigured: false
-  };
+interface RateNumberFieldProps {
+  label: string;
+  value: NullableNum;
+  defaultValue: number;
+  defaultText: string;
+  step?: string;
+  min?: string;
+  unitPrefix?: string;
+  unitSuffix?: string;
+  onChange: (val: NullableNum) => void;
 }
+
+const RateNumberField: React.FC<RateNumberFieldProps> = ({
+  label,
+  value,
+  defaultValue,
+  defaultText,
+  step = '1',
+  min = '0',
+  unitPrefix,
+  unitSuffix,
+  onChange
+}) => {
+  const isEmpty = value === null || value === undefined;
+  return (
+    <div className="min-w-0">
+      <div className="flex items-center justify-between gap-1.5 mb-1 flex-wrap">
+        <label className="text-[11px] font-bold text-gray-700 dark:text-zinc-300 truncate">
+          {label}
+        </label>
+        {isEmpty && (
+          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-[9px] font-extrabold uppercase tracking-wide shrink-0">
+            not set
+          </span>
+        )}
+      </div>
+      <div className="relative flex items-center">
+        {unitPrefix && (
+          <span className="absolute left-2.5 text-xs font-bold text-gray-400 pointer-events-none">
+            {unitPrefix}
+          </span>
+        )}
+        <input
+          type="number"
+          min={min}
+          step={step}
+          value={isEmpty ? '' : value}
+          placeholder={String(defaultValue)}
+          onChange={(e) => {
+            const raw = e.target.value;
+            if (raw === '') {
+              onChange(null);
+            } else {
+              const num = Number(raw);
+              if (Number.isFinite(num)) {
+                onChange(Math.max(0, num));
+              }
+            }
+          }}
+          className={`w-full py-2 rounded-xl border text-xs font-bold bg-white dark:bg-zinc-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-400 ${
+            unitPrefix ? 'pl-6' : 'pl-3'
+          } ${unitSuffix ? 'pr-8' : 'pr-3'} ${
+            isEmpty
+              ? 'border-amber-300 dark:border-amber-700/80 bg-amber-50/40 dark:bg-amber-950/10'
+              : 'border-gray-300 dark:border-zinc-700'
+          }`}
+        />
+        {unitSuffix && (
+          <span className="absolute right-2.5 text-[11px] font-bold text-gray-400 pointer-events-none">
+            {unitSuffix}
+          </span>
+        )}
+      </div>
+      <span className="text-[10px] text-gray-400 dark:text-zinc-500 mt-1 block">
+        Default: {defaultText}
+      </span>
+    </div>
+  );
+};
 
 export const DeliveryRates: React.FC = () => {
   const { cities, refreshCities } = useCity();
   const { adminProfile } = useAuth();
   const { showSuccess, showError } = useToast();
 
+  // Active city & rate doc state
   const [activeCityId, setActiveCityId] = useState<string>('');
   const [loadingRates, setLoadingRates] = useState(false);
-  const [ratesConfig, setRatesConfig] = useState<DeliveryRatesConfig | null>(null);
+  const [ratesIsSchema2, setRatesIsSchema2] = useState(false);
+  const [ratesVersion, setRatesVersion] = useState(0);
+  const [ratesDraft, setRatesDraft] = useState<DeliveryRatesV2ServicesDraft>(() =>
+    createEmptyServicesDraft()
+  );
+  const [savedRatesSnapshot, setSavedRatesSnapshot] = useState<string>('');
 
-  // Tab between "Customer Delivery Rates", "Rider Pay", and "Taxi Fares"
-  const [activeMainTab, setActiveMainTab] = useState<'delivery' | 'taxi' | 'riderPay'>('delivery');
+  // Parcel & Taxi active vehicle sub-tabs
+  const [parcelSubTab, setParcelSubTab] = useState<ParcelSubVehicle>('motorcycle');
+  const [taxiSubTab, setTaxiSubTab] = useState<VehicleType>('motorcycle');
 
-  // Selected Service sub-tab for Delivery Rates config
-  const [activeServiceTab, setActiveServiceTab] = useState<DeliveryServiceType>('food');
+  // Main tabs: Delivery Rates | Commission | Simulator
+  const [activeTab, setActiveTab] = useState<MainTab>('delivery');
 
-  // Selected Parcel vehicle sub-tab ("motorcycle" | "sedan") + migration & draft flags
-  const [activeParcelVehicleTab, setActiveParcelVehicleTab] = useState<ParcelVehicleType>('motorcycle');
-  const [parcelMigrated, setParcelMigrated] = useState<boolean>(false);
-  const [sedanConfigured, setSedanConfigured] = useState<boolean>(false);
+  // Commission state (settings/commission)
+  const [commissionForm, setCommissionForm] = useState<CommissionSettings>(DEFAULT_COMMISSION_SETTINGS);
+  const [savedCommissionSnapshot, setSavedCommissionSnapshot] = useState<string>(
+    JSON.stringify(DEFAULT_COMMISSION_SETTINGS)
+  );
+  const [loadingCommission, setLoadingCommission] = useState(true);
+  const [commissionDocExists, setCommissionDocExists] = useState(false);
 
-  // Selected Vehicle sub-tab for Taxi Fares config
-  const [activeVehicleTab, setActiveVehicleTab] = useState<VehicleType>('motorcycle');
-
-  // Dispatch Settings for delivery option previews
+  // Dispatch & VAT state for Simulator
   const [dispatchSettings, setDispatchSettings] = useState<DispatchSettings>(DEFAULT_DISPATCH_SETTINGS);
+  const [vatConfig, setVatConfig] = useState<PlatformVatConfig>({
+    enabled: false,
+    percent: 12,
+    mode: 'added',
+    base: 'serviceFee'
+  });
+
+  // Save modals
+  const [confirmSaveRatesOpen, setConfirmSaveRatesOpen] = useState(false);
+  const [savingRates, setSavingRates] = useState(false);
+  const [confirmSaveCommissionOpen, setConfirmSaveCommissionOpen] = useState(false);
+  const [savingCommission, setSavingCommission] = useState(false);
+
+  // Unsaved changes guard modal
+  const [pendingNavAction, setPendingNavAction] = useState<{
+    label: string;
+    run: () => void;
+  } | null>(null);
+
+  // Migration modal
+  const [migrationOpen, setMigrationOpen] = useState(false);
+  const [loadingMigrationPreview, setLoadingMigrationPreview] = useState(false);
+  const [migrationPlans, setMigrationPlans] = useState<CityMigrationPlan[]>([]);
+  const [migrationPreviewCityId, setMigrationPreviewCityId] = useState<string>('');
+  const [commissionWillInit, setCommissionWillInit] = useState(false);
+  const [runningMigration, setRunningMigration] = useState(false);
+
+  // Simulator controls
+  const [simCityId, setSimCityId] = useState<string>('');
+  const [simCityRatesCache, setSimCityRatesCache] = useState<Record<string, any>>({});
+  const [simService, setSimService] = useState<Schema2ServiceKey>('food');
+  const [simParcelVehicle, setSimParcelVehicle] = useState<ParcelSubVehicle>('motorcycle');
+  const [simTaxiVehicle, setSimTaxiVehicle] = useState<VehicleType>('motorcycle');
+  const [simBookingNumber, setSimBookingNumber] = useState<1 | 2 | 3>(1);
+  const [simTripKm, setSimTripKm] = useState<number>(4.5);
+  const [simPickupKm, setSimPickupKm] = useState<number>(1.8);
+  const [simItemsSubtotal, setSimItemsSubtotal] = useState<number>(450);
+  const [simMerchantVoucher, setSimMerchantVoucher] = useState<number>(0);
+  const [simTip, setSimTip] = useState<number>(0);
+  const [simIsPeak, setSimIsPeak] = useState<boolean>(false);
+  const [simIsNight, setSimIsNight] = useState<boolean>(false);
+  const [simDeliveryOption, setSimDeliveryOption] = useState<DeliveryOptionType>('standard');
+  const [simExtraStops, setSimExtraStops] = useState<number>(0);
 
   // Add / Edit City Modal
   const [cityModalOpen, setCityModalOpen] = useState(false);
@@ -212,150 +325,146 @@ export const DeliveryRates: React.FC = () => {
   const [cityStatus, setCityStatus] = useState<'active' | 'inactive'>('active');
   const [savingCity, setSavingCity] = useState(false);
 
-  // Delivery Fee Simulator States
-  const [calcService, setCalcService] = useState<DeliveryServiceType>('food');
-  const [calcParcelVehicle, setCalcParcelVehicle] = useState<ParcelVehicleType>('motorcycle');
-  const [calcItemSubtotal, setCalcItemSubtotal] = useState<number>(350);
-  const [calcDeliveryDistance, setCalcDeliveryDistance] = useState<number>(4.5);
-  const [calcIsNight, setCalcIsNight] = useState<boolean>(false);
-  const [calcIsPeak, setCalcIsPeak] = useState<boolean>(false);
-
-  // Taxi Fare Calculator States
-  const [calcTaxiVehicle, setCalcTaxiVehicle] = useState<VehicleType>('motorcycle');
-  const [calcTaxiDistance, setCalcTaxiDistance] = useState<number>(6.0);
-  const [calcExtraStops, setCalcExtraStops] = useState<number>(0);
-  const [calcTaxiTimeOfDay, setCalcTaxiTimeOfDay] = useState<'day' | 'peak' | 'night'>('day');
-
-  // Rider Pay Calculator States
-  const [calcRiderPayMode, setCalcRiderPayMode] = useState<'single' | 'double' | 'triple'>('single');
-  const [calcRiderSingleVehicle, setCalcRiderSingleVehicle] = useState<'standard' | 'parcelSedan'>('standard');
-  const [calcRiderPickupDist, setCalcRiderPickupDist] = useState<number>(1.2);
-  const [calcRiderOrder1Dist, setCalcRiderOrder1Dist] = useState<number>(3.5);
-  const [calcRiderOrder2Dist, setCalcRiderOrder2Dist] = useState<number>(4.0);
-  const [calcRiderOrder3Dist, setCalcRiderOrder3Dist] = useState<number>(2.8);
-
-  // Confirm save rates modal
-  const [confirmSaveRatesModal, setConfirmSaveRatesModal] = useState(false);
-  const [savingRates, setSavingRates] = useState(false);
-
-  // Leaflet map refs for City picker
+  // Leaflet map refs for City Modal
   const cityMapRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
   const circleRef = useRef<L.Circle | null>(null);
+
+  const ratesDirty = useMemo(
+    () => savedRatesSnapshot !== '' && JSON.stringify(ratesDraft) !== savedRatesSnapshot,
+    [ratesDraft, savedRatesSnapshot]
+  );
+
+  const commissionDirty = useMemo(
+    () => JSON.stringify(commissionForm) !== savedCommissionSnapshot,
+    [commissionForm, savedCommissionSnapshot]
+  );
+
+  // Browser unload warning when unsaved
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (ratesDirty || commissionDirty) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [ratesDirty, commissionDirty]);
 
   // Auto-select first city
   useEffect(() => {
     if (cities.length && !activeCityId) {
       setActiveCityId(cities[0].id);
     }
-  }, [cities, activeCityId]);
+    if (cities.length && !simCityId) {
+      setSimCityId(cities[0].id);
+    }
+  }, [cities, activeCityId, simCityId]);
 
-  // Fetch Global Dispatch Settings
+  // Load settings/commission, settings/dispatch, settings/platform
   useEffect(() => {
-    const fetchDispatchSettings = async () => {
+    const loadPlatformConfigs = async () => {
       try {
-        const snap = await getDoc(doc(db, 'settings', 'dispatch'));
-        if (snap.exists()) {
-          setDispatchSettings(snap.data() as DispatchSettings);
-        }
-      } catch (e) {
-        console.error('Error fetching dispatch settings:', e);
-      }
-    };
-    fetchDispatchSettings();
-  }, []);
+        setLoadingCommission(true);
+        const [commSnap, dispSnap, platSnap] = await Promise.all([
+          getDoc(doc(db, 'settings', 'commission')),
+          getDoc(doc(db, 'settings', 'dispatch')),
+          getDoc(doc(db, 'settings', 'platform'))
+        ]);
 
-  // Fetch Delivery & Taxi Rates & Rider Pay for active city
-  useEffect(() => {
-    if (!activeCityId) return;
-
-    const fetchRates = async () => {
-      try {
-        setLoadingRates(true);
-        const rateDocRef = doc(db, 'deliveryRates', activeCityId);
-        const snap = await getDoc(rateDocRef);
-
-        if (snap.exists()) {
-          const dt = snap.data();
-          const svcs = dt.services || {};
-          const cityComm = dt.riderCommissionPercent ?? 80;
-          const citySurcharges = dt.surcharges || {
-            peak: { enabled: false, multiplier: 1.2 },
-            night: { enabled: false, flat: 25 }
+        if (commSnap.exists()) {
+          const dt = commSnap.data() || {};
+          const loaded: CommissionSettings = {
+            rider: {
+              single: Number(dt.rider?.single ?? DEFAULT_COMMISSION_SETTINGS.rider.single),
+              second: Number(dt.rider?.second ?? DEFAULT_COMMISSION_SETTINGS.rider.second),
+              thirdPlus: Number(dt.rider?.thirdPlus ?? DEFAULT_COMMISSION_SETTINGS.rider.thirdPlus)
+            },
+            merchantDefault: Number(
+              dt.merchantDefault ?? DEFAULT_COMMISSION_SETTINGS.merchantDefault
+            )
           };
-          const normParcel = normalizeParcelConfig(dt.parcel || svcs.parcel, cityComm, citySurcharges);
-          const rawRiderPay = dt.riderPay || DEFAULT_RIDER_PAY;
-          const singlePay = rawRiderPay.single || DEFAULT_RIDER_PAY.single;
-          const parcelSedanPay = rawRiderPay.parcelSedan || { ...singlePay };
-
-          setParcelMigrated(normParcel.migrated);
-          setSedanConfigured(normParcel.sedanConfigured);
-
-          setRatesConfig({
-            id: snap.id,
-            food: svcs.food || dt.food || { ...DEFAULT_SERVICE_RATES },
-            convenience: svcs.convenience || dt.convenience || { ...DEFAULT_SERVICE_RATES },
-            parcel: normParcel.parcel,
-            pabili: svcs.pabili || dt.pabili || { ...DEFAULT_SERVICE_RATES, baseFare: 60, serviceFee: 20 },
-            request_rider: svcs.request_rider || dt.request_rider || { ...DEFAULT_SERVICE_RATES, baseFare: 50 },
-            services: {
-              food: svcs.food || dt.food || { ...DEFAULT_SERVICE_RATES },
-              convenience: svcs.convenience || dt.convenience || { ...DEFAULT_SERVICE_RATES },
-              parcel: normParcel.parcel,
-              pabili: svcs.pabili || dt.pabili || { ...DEFAULT_SERVICE_RATES, baseFare: 60, serviceFee: 20 },
-              request_rider: svcs.request_rider || dt.request_rider || { ...DEFAULT_SERVICE_RATES, baseFare: 50 }
-            },
-            rideRates: dt.rideRates || { ...DEFAULT_TAXI_RATES },
-            riderPay: {
-              ...DEFAULT_RIDER_PAY,
-              ...rawRiderPay,
-              single: singlePay,
-              parcelSedan: parcelSedanPay
-            },
-            riderCommissionPercent: cityComm,
-            surcharges: citySurcharges
-          });
+          setCommissionForm(loaded);
+          setSavedCommissionSnapshot(JSON.stringify(loaded));
+          setCommissionDocExists(true);
         } else {
-          // Provide default template including DEFAULT_TAXI_RATES and DEFAULT_RIDER_PAY
-          const normParcel = normalizeParcelConfig(null, 80);
-          setParcelMigrated(false);
-          setSedanConfigured(false);
+          setCommissionForm(DEFAULT_COMMISSION_SETTINGS);
+          setSavedCommissionSnapshot(JSON.stringify(DEFAULT_COMMISSION_SETTINGS));
+          setCommissionDocExists(false);
+        }
 
-          setRatesConfig({
-            id: activeCityId,
-            food: { ...DEFAULT_SERVICE_RATES },
-            convenience: { ...DEFAULT_SERVICE_RATES },
-            parcel: normParcel.parcel,
-            pabili: { ...DEFAULT_SERVICE_RATES, baseFare: 60, serviceFee: 20 },
-            request_rider: { ...DEFAULT_SERVICE_RATES, baseFare: 50 },
-            services: {
-              food: { ...DEFAULT_SERVICE_RATES },
-              convenience: { ...DEFAULT_SERVICE_RATES },
-              parcel: normParcel.parcel,
-              pabili: { ...DEFAULT_SERVICE_RATES, baseFare: 60, serviceFee: 20 },
-              request_rider: { ...DEFAULT_SERVICE_RATES, baseFare: 50 }
-            },
-            rideRates: { ...DEFAULT_TAXI_RATES },
-            riderPay: { ...DEFAULT_RIDER_PAY, parcelSedan: { ...DEFAULT_RIDER_PAY.single } },
-            riderCommissionPercent: 80,
-            surcharges: {
-              peak: { enabled: false, multiplier: 1.2 },
-              night: { enabled: false, flat: 25 }
-            }
-          });
+        if (dispSnap.exists()) {
+          setDispatchSettings(dispSnap.data() as DispatchSettings);
+        }
+
+        if (platSnap.exists()) {
+          const pData = platSnap.data() || {};
+          if (pData.vat) {
+            const rawBase = pData.vat.base;
+            const resolvedBase =
+              rawBase === 'total' || rawBase === 'fees' || rawBase === 'serviceFee'
+                ? rawBase
+                : 'serviceFee';
+            setVatConfig({
+              enabled: Boolean(pData.vat.enabled),
+              percent: Number(pData.vat.percent ?? 12),
+              mode: pData.vat.mode === 'included' ? 'included' : 'added',
+              base: resolvedBase
+            });
+          }
         }
       } catch (err) {
-        showError(err);
+        console.error('Failed to load commission/dispatch/platform configs:', err);
       } finally {
-        setLoadingRates(false);
+        setLoadingCommission(false);
       }
     };
+    loadPlatformConfigs();
+  }, []);
 
-    fetchRates();
+  // Load deliveryRates/{activeCityId}
+  const fetchCityRates = async (cityId: string) => {
+    if (!cityId) return;
+    try {
+      setLoadingRates(true);
+      const snap = await getDoc(doc(db, 'deliveryRates', cityId));
+      const raw = snap.exists() ? snap.data() : null;
+      setSimCityRatesCache((prev) => ({ ...prev, [cityId]: raw }));
+
+      const parsed = parseDocToDraftServices(raw);
+      setRatesIsSchema2(parsed.isSchema2);
+      setRatesVersion(parsed.version);
+      setRatesDraft(parsed.draft);
+      setSavedRatesSnapshot(JSON.stringify(parsed.draft));
+    } catch (err: any) {
+      showError(err);
+    } finally {
+      setLoadingRates(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeCityId) {
+      fetchCityRates(activeCityId);
+    }
   }, [activeCityId]);
 
-  // Leaflet map setup for City Center & Radius Picker
+  // Also ensure simCityId rates are loaded when changed
+  useEffect(() => {
+    if (!simCityId || simCityRatesCache[simCityId] !== undefined) return;
+    getDoc(doc(db, 'deliveryRates', simCityId))
+      .then((snap) => {
+        setSimCityRatesCache((prev) => ({
+          ...prev,
+          [simCityId]: snap.exists() ? snap.data() : null
+        }));
+      })
+      .catch((err) => console.warn('Could not load simulator city rates:', err));
+  }, [simCityId, simCityRatesCache]);
+
+  // Leaflet map setup for Add / Edit City Modal
   useEffect(() => {
     if (!cityModalOpen || !cityMapRef.current) return;
 
@@ -374,7 +483,6 @@ export const DeliveryRates: React.FC = () => {
     });
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
-
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; OpenStreetMap'
     }).addTo(map);
@@ -388,17 +496,14 @@ export const DeliveryRates: React.FC = () => {
     }).addTo(map);
 
     marker.on('drag', () => {
-      const pos = marker.getLatLng();
-      circle.setLatLng(pos);
+      circle.setLatLng(marker.getLatLng());
     });
-
     marker.on('dragend', () => {
       const pos = marker.getLatLng();
       setCityLat(pos.lat);
       setCityLng(pos.lng);
       circle.setLatLng(pos);
     });
-
     map.on('click', (e) => {
       marker.setLatLng(e.latlng);
       circle.setLatLng(e.latlng);
@@ -418,14 +523,61 @@ export const DeliveryRates: React.FC = () => {
     };
   }, [cityModalOpen]);
 
-  // Sync radius circle on radiusKm change
   useEffect(() => {
     if (circleRef.current) {
       circleRef.current.setRadius((cityRadiusKm || 15) * 1000);
     }
   }, [cityRadiusKm]);
 
-  // Save or Add City
+  // Guarded navigation helpers (warn when leaving unsaved)
+  const requestCityChange = (nextCityId: string) => {
+    if (nextCityId === activeCityId) return;
+    if (ratesDirty) {
+      setPendingNavAction({
+        label: `Switch city to ${cities.find((c) => c.id === nextCityId)?.name || nextCityId}?`,
+        run: () => {
+          setActiveCityId(nextCityId);
+          setSimCityId(nextCityId);
+        }
+      });
+    } else {
+      setActiveCityId(nextCityId);
+      setSimCityId(nextCityId);
+    }
+  };
+
+  const requestTabChange = (nextTab: MainTab) => {
+    if (nextTab === activeTab) return;
+    const isCurrentDirty =
+      (activeTab === 'delivery' && ratesDirty) ||
+      (activeTab === 'commission' && commissionDirty);
+
+    if (isCurrentDirty) {
+      const tabLabel =
+        nextTab === 'delivery'
+          ? 'Delivery Rates'
+          : nextTab === 'commission'
+          ? 'Commission'
+          : 'Simulator';
+      setPendingNavAction({
+        label: `Leave ${activeTab === 'delivery' ? 'Delivery Rates' : 'Commission'} and switch to ${tabLabel}?`,
+        run: () => {
+          // Reset unsaved changes on the tab we are leaving
+          if (activeTab === 'delivery' && savedRatesSnapshot) {
+            setRatesDraft(JSON.parse(savedRatesSnapshot));
+          }
+          if (activeTab === 'commission') {
+            setCommissionForm(JSON.parse(savedCommissionSnapshot));
+          }
+          setActiveTab(nextTab);
+        }
+      });
+    } else {
+      setActiveTab(nextTab);
+    }
+  };
+
+  // City Modal handlers
   const handleSaveCity = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cityName.trim()) return;
@@ -435,28 +587,30 @@ export const DeliveryRates: React.FC = () => {
         ? editingCity.id
         : cityName.toLowerCase().replace(/[^a-z0-9]/g, '-');
 
-      const cityData = {
-        name: cityName.trim(),
-        province: cityProvince.trim(),
-        status: cityStatus,
-        center: { lat: cityLat, lng: cityLng },
-        radiusKm: Number(cityRadiusKm) || 15,
-        updatedAt: nowTs()
-      };
-
-      const cityRef = doc(db, 'cities', cityId);
-      await setDoc(cityRef, cityData, { merge: true });
+      await setDoc(
+        doc(db, 'cities', cityId),
+        {
+          name: cityName.trim(),
+          province: cityProvince.trim(),
+          status: cityStatus,
+          center: { lat: cityLat, lng: cityLng },
+          radiusKm: Number(cityRadiusKm) || 15,
+          updatedAt: nowTs()
+        },
+        { merge: true }
+      );
 
       await logAuditEvent({
         adminId: adminProfile?.uid || 'admin',
         adminName: adminProfile?.name || 'Administrator',
+        adminEmail: adminProfile?.email,
         action: editingCity ? 'EDIT_CITY' : 'CREATE_CITY',
         entityType: 'city',
         entityId: cityId,
-        details: `${editingCity ? 'Edited' : 'Created'} city ${cityName}`
+        details: `${editingCity ? 'Edited' : 'Created'} coverage city ${cityName.trim()}`
       });
 
-      showSuccess(`City ${cityName} saved successfully.`);
+      showSuccess(`City ${cityName.trim()} saved.`);
       setCityModalOpen(false);
       await refreshCities();
       setActiveCityId(cityId);
@@ -467,13 +621,22 @@ export const DeliveryRates: React.FC = () => {
     }
   };
 
-  // Toggle City Enabled / Disabled
   const handleToggleCityStatus = async (city: City) => {
     try {
       const newStatus = city.status === 'active' ? 'inactive' : 'active';
-      const cRef = doc(db, 'cities', city.id);
-      await updateDoc(cRef, { status: newStatus });
-
+      await updateDoc(doc(db, 'cities', city.id), {
+        status: newStatus,
+        updatedAt: nowTs()
+      });
+      await logAuditEvent({
+        adminId: adminProfile?.uid || 'admin',
+        adminName: adminProfile?.name || 'Administrator',
+        adminEmail: adminProfile?.email,
+        action: 'TOGGLE_CITY_STATUS',
+        entityType: 'city',
+        entityId: city.id,
+        details: `Set city ${city.name} status to ${newStatus}`
+      });
       showSuccess(`City ${city.name} marked as ${newStatus}.`);
       await refreshCities();
     } catch (err: any) {
@@ -481,236 +644,93 @@ export const DeliveryRates: React.FC = () => {
     }
   };
 
-  // Update delivery service rate field (or active parcel vehicle field)
-  const updateDeliveryRateField = (
-    field: keyof ParcelVehicleRates,
-    value: any
+  // Update helpers for Draft state
+  const updateStandardServiceDraft = (
+    svcKey: 'food' | 'convenience' | 'pabili' | 'instant',
+    updater: (prev: ServiceRatesV2Draft) => ServiceRatesV2Draft
   ) => {
-    if (!ratesConfig) return;
-
-    if (activeServiceTab === 'parcel') {
-      const curVehicleRates = ratesConfig.parcel[activeParcelVehicleTab] || { ...DEFAULT_PARCEL_VEHICLE_RATES };
-      const parsedVal =
-        field === 'serviceFeeType'
-          ? value
-          : field === 'peakEnabled' || field === 'nightEnabled'
-          ? Boolean(value)
-          : Number(value);
-
-      const updatedVehicle: ParcelVehicleRates = {
-        ...curVehicleRates,
-        [field]: parsedVal
-      };
-
-      const nextParcel: ParcelRatesByVehicle = {
-        ...ratesConfig.parcel,
-        [activeParcelVehicleTab]: updatedVehicle
-      };
-
-      // While Sedan has not been explicitly saved yet, mirror Motorcycle changes into the Sedan draft (except maxWeightKg stays 100)
-      if (activeParcelVehicleTab === 'motorcycle' && !sedanConfigured) {
-        nextParcel.sedan = {
-          ...updatedVehicle,
-          maxWeightKg: ratesConfig.parcel.sedan?.maxWeightKg ?? 100
-        };
-      }
-
-      setRatesConfig({
-        ...ratesConfig,
-        parcel: nextParcel,
-        services: {
-          ...(ratesConfig.services || {}),
-          parcel: nextParcel
-        }
-      });
-      return;
-    }
-
-    const currentServiceRates = (ratesConfig[activeServiceTab] as ServiceRates) || DEFAULT_SERVICE_RATES;
-    const updatedRates: ServiceRates = {
-      ...currentServiceRates,
-      [field]: field === 'serviceFeeType' ? value : Number(value)
-    };
-
-    setRatesConfig({
-      ...ratesConfig,
-      [activeServiceTab]: updatedRates,
-      services: {
-        ...(ratesConfig.services || {}),
-        [activeServiceTab]: updatedRates
-      }
-    });
+    setRatesDraft((prev) => ({
+      ...prev,
+      [svcKey]: updater(prev[svcKey])
+    }));
   };
 
-  // Update taxi vehicle rate field
-  const updateTaxiRateField = (
-    field: keyof TaxiVehicleRates,
-    value: any
+  const updateParcelDraft = (
+    veh: ParcelSubVehicle,
+    updater: (prev: ParcelVehicleRatesV2Draft) => ParcelVehicleRatesV2Draft
   ) => {
-    if (!ratesConfig) return;
-    const currentRideRates = ratesConfig.rideRates || DEFAULT_TAXI_RATES;
-    const currentVehicleRates = currentRideRates[activeVehicleTab] || DEFAULT_TAXI_RATES[activeVehicleTab];
-
-    setRatesConfig({
-      ...ratesConfig,
-      rideRates: {
-        ...currentRideRates,
-        [activeVehicleTab]: {
-          ...currentVehicleRates,
-          [field]: field === 'enabled' ? Boolean(value) : field === 'serviceFeeType' ? value : Number(value)
-        }
+    setRatesDraft((prev) => ({
+      ...prev,
+      parcel: {
+        ...prev.parcel,
+        [veh]: updater(prev.parcel[veh])
       }
-    });
+    }));
   };
 
-  // Update Rider Pay Single, Parcel Sedan, or Pickup field
-  const updateRiderPayField = (
-    tier: 'single' | 'parcelSedan' | 'pickup',
-    field: string,
-    value: any
+  const updateTaxiDraft = (
+    veh: VehicleType,
+    updater: (prev: TaxiVehicleRatesV2Draft) => TaxiVehicleRatesV2Draft
   ) => {
-    if (!ratesConfig) return;
-    const currentPay = ratesConfig.riderPay || DEFAULT_RIDER_PAY;
-    const existingTier =
-      tier === 'parcelSedan'
-        ? currentPay.parcelSedan || currentPay.single || DEFAULT_RIDER_PAY.single
-        : currentPay[tier];
-
-    setRatesConfig({
-      ...ratesConfig,
-      riderPay: {
-        ...currentPay,
-        [tier]: {
-          ...existingTier,
-          [field]: Math.max(0, Number(value))
-        }
+    setRatesDraft((prev) => ({
+      ...prev,
+      taxi: {
+        ...prev.taxi,
+        [veh]: updater(prev.taxi[veh])
       }
-    });
+    }));
   };
 
-  // Update Rider Pay Double sub-tier field (first, second, third)
-  const updateRiderPayDoubleField = (
-    subtier: 'first' | 'second' | 'third',
-    field: string,
-    value: any
-  ) => {
-    if (!ratesConfig) return;
-    const currentPay = ratesConfig.riderPay || DEFAULT_RIDER_PAY;
-    setRatesConfig({
-      ...ratesConfig,
-      riderPay: {
-        ...currentPay,
-        double: {
-          ...currentPay.double,
-          [subtier]: {
-            ...currentPay.double[subtier],
-            [field]: Math.max(0, Number(value))
-          }
-        }
-      }
-    });
+  const handleFillEmptyWithDefaults = () => {
+    const resolved = resolveDraftToSchema2Services(ratesDraft);
+    setRatesDraft(servicesToDraft(resolved));
+    showSuccess('Filled all empty fields with Schema 2 defaults. Review and Save to apply.');
   };
 
-  const isSavingSedanNow =
-    activeMainTab === 'delivery' &&
-    activeServiceTab === 'parcel' &&
-    activeParcelVehicleTab === 'sedan';
-
-  // Save Rates to Firestore
-  const handleSaveRates = async () => {
-    if (!ratesConfig || !activeCityId) return;
+  // Save Delivery Rates (Schema 2)
+  const handleSaveDeliveryRates = async () => {
+    if (!activeCityId) return;
     try {
       setSavingRates(true);
-      const rateRef = doc(db, 'deliveryRates', activeCityId);
-      const shouldWriteSedan = sedanConfigured || isSavingSedanNow;
-
-      const cleanMoto = sanitizeParcelVehicleRates(
-        ratesConfig.parcel.motorcycle,
-        20,
-        ratesConfig.riderCommissionPercent ?? 80,
-        ratesConfig.surcharges
-      );
-
-      // Remove legacy flat fields from parcel map cleanly; only write parcel.sedan if configured or explicitly saving Sedan
-      const parcelFirestorePayload: Record<string, any> = {
-        motorcycle: cleanMoto,
-        baseFare: deleteField(),
-        includedKm: deleteField(),
-        perKm: deleteField(),
-        minFee: deleteField(),
-        maxFee: deleteField(),
-        serviceFee: deleteField(),
-        serviceFeeType: deleteField(),
-        serviceFeeMin: deleteField(),
-        serviceFeeMax: deleteField(),
-        driverShare: deleteField(),
-        maxWeightKg: deleteField(),
-        peakEnabled: deleteField(),
-        peakMultiplier: deleteField(),
-        nightEnabled: deleteField(),
-        nightFlat: deleteField()
-      };
-
-      if (shouldWriteSedan) {
-        parcelFirestorePayload.sedan = sanitizeParcelVehicleRates(
-          ratesConfig.parcel.sedan,
-          100,
-          cleanMoto.driverShare ?? ratesConfig.riderCommissionPercent ?? 80,
-          ratesConfig.surcharges
-        );
-      } else {
-        parcelFirestorePayload.sedan = deleteField();
-      }
-
-      const riderPayToSave: RiderPayConfig = {
-        ...(ratesConfig.riderPay || DEFAULT_RIDER_PAY),
-        parcelSedan:
-          ratesConfig.riderPay?.parcelSedan ||
-          ratesConfig.riderPay?.single ||
-          DEFAULT_RIDER_PAY.single
-      };
+      const nextVersion = (ratesVersion || 0) + 1;
+      const resolvedServices = resolveDraftToSchema2Services(ratesDraft);
 
       const payload = {
-        ...ratesConfig,
-        services: {
-          food: ratesConfig.food,
-          convenience: ratesConfig.convenience,
-          parcel: parcelFirestorePayload,
-          pabili: ratesConfig.pabili,
-          request_rider: ratesConfig.request_rider
-        },
-        food: ratesConfig.food,
-        convenience: ratesConfig.convenience,
-        parcel: parcelFirestorePayload,
-        pabili: ratesConfig.pabili,
-        request_rider: ratesConfig.request_rider,
-        rideRates: ratesConfig.rideRates,
-        riderPay: riderPayToSave,
-        updatedAt: nowTs()
+        schema: 2,
+        version: nextVersion,
+        updatedAt: nowTs(),
+        services: resolvedServices
       };
 
-      await setDoc(rateRef, payload, { merge: true });
+      await setDoc(doc(db, 'deliveryRates', activeCityId), payload, { merge: true });
 
-      setParcelMigrated(false);
-      if (shouldWriteSedan) {
-        setSedanConfigured(true);
-      }
+      const cleanDraft = servicesToDraft(resolvedServices);
+      setRatesDraft(cleanDraft);
+      setSavedRatesSnapshot(JSON.stringify(cleanDraft));
+      setRatesIsSchema2(true);
+      setRatesVersion(nextVersion);
+      setSimCityRatesCache((prev) => ({
+        ...prev,
+        [activeCityId]: {
+          ...(prev[activeCityId] || {}),
+          schema: 2,
+          version: nextVersion,
+          services: resolvedServices
+        }
+      }));
 
       await logAuditEvent({
         adminId: adminProfile?.uid || 'admin',
         adminName: adminProfile?.name || 'Administrator',
-        action: 'UPDATE_DELIVERY_AND_TAXI_RATES',
+        adminEmail: adminProfile?.email,
+        action: 'UPDATE_DELIVERY_RATES_V2',
         entityType: 'deliveryRates',
         entityId: activeCityId,
-        details: `Saved rates & fares (services, parcel${shouldWriteSedan ? ' motorcycle+sedan' : ' motorcycle'}, rideRates & riderPay) for city ${activeCityId}`
+        details: `Saved Schema 2 delivery & taxi rates (version ${nextVersion}) for city ${activeCityId}`
       });
 
-      showSuccess(
-        isSavingSedanNow && !sedanConfigured
-          ? 'Parcel Sedan fares saved and enabled for this city.'
-          : 'Rates & Fares schedule saved successfully.'
-      );
-      setConfirmSaveRatesModal(false);
+      setConfirmSaveRatesOpen(false);
+      showSuccess(`Saved Schema 2 rates (v${nextVersion}) for ${cities.find((c) => c.id === activeCityId)?.name || activeCityId}.`);
     } catch (err: any) {
       showError(err);
     } finally {
@@ -718,342 +738,715 @@ export const DeliveryRates: React.FC = () => {
     }
   };
 
-  // Rider Pay Memo Calculation
-  const calculatedRiderPay = useMemo(() => {
-    const payConfig = ratesConfig?.riderPay || DEFAULT_RIDER_PAY;
-    const pickupFare =
-      payConfig.pickup.minFare +
-      Math.max(0, calcRiderPickupDist - payConfig.pickup.freeKm) * payConfig.pickup.perKmExtra;
-
-    let booking1Fare = 0;
-    let booking2Fare = 0;
-    let booking3Fare = 0;
-
-    if (calcRiderPayMode === 'single') {
-      const singleTier =
-        calcRiderSingleVehicle === 'parcelSedan'
-          ? payConfig.parcelSedan || payConfig.single
-          : payConfig.single;
-      booking1Fare =
-        singleTier.minFare +
-        Math.max(0, calcRiderOrder1Dist - singleTier.includedKm) * singleTier.perKmExtra;
-    } else {
-      // First booking uses double.first
-      booking1Fare =
-        payConfig.double.first.minFare +
-        Math.max(0, calcRiderOrder1Dist - payConfig.double.first.includedKm) *
-          payConfig.double.first.perKmExtra;
-      // Second booking uses double.second
-      booking2Fare =
-        payConfig.double.second.minFare +
-        Math.max(0, calcRiderOrder2Dist - payConfig.double.second.includedKm) *
-          payConfig.double.second.perKmExtra;
-      if (calcRiderPayMode === 'triple') {
-        // Third booking uses double.third
-        booking3Fare =
-          payConfig.double.third.minFare +
-          Math.max(0, calcRiderOrder3Dist - payConfig.double.third.includedKm) *
-            payConfig.double.third.perKmExtra;
-      }
-    }
-
-    const totalBookings = booking1Fare + booking2Fare + booking3Fare;
-    const totalRiderPay = pickupFare + totalBookings;
-    const orderCount = calcRiderPayMode === 'single' ? 1 : calcRiderPayMode === 'double' ? 2 : 3;
-    const avgPerBooking = totalRiderPay / orderCount;
-
-    return {
-      pickupFare,
-      booking1Fare,
-      booking2Fare,
-      booking3Fare,
-      totalBookings,
-      totalRiderPay,
-      orderCount,
-      avgPerBooking,
-      payConfig
-    };
-  }, [
-    ratesConfig,
-    calcRiderPayMode,
-    calcRiderSingleVehicle,
-    calcRiderPickupDist,
-    calcRiderOrder1Dist,
-    calcRiderOrder2Dist,
-    calcRiderOrder3Dist
-  ]);
-
-  // 1. Delivery Fee Simulator Calculation (Percent applies to items subtotal + delivery fee)
-  const calculatedDeliveryFee = useMemo(() => {
-    if (!ratesConfig) {
-      return {
-        baseFare: 0,
-        distanceFee: 0,
-        serviceFee: 0,
-        feeType: 'flat',
-        feeBreakdownNote: '',
-        surcharges: 0,
-        totalDeliveryFee: 0,
-        itemsSubtotal: calcItemSubtotal,
-        grandTotal: 0,
-        driverCut: 0,
-        driverSharePercent: 80,
-        platformMargin: 0
+  // Save Commission (settings/commission)
+  const handleSaveCommission = async () => {
+    try {
+      setSavingCommission(true);
+      const payload = {
+        rider: {
+          single: Math.max(0, Math.min(100, Number(commissionForm.rider.single) || 0)),
+          second: Math.max(0, Math.min(100, Number(commissionForm.rider.second) || 0)),
+          thirdPlus: Math.max(0, Math.min(100, Number(commissionForm.rider.thirdPlus) || 0))
+        },
+        merchantDefault: Math.max(0, Math.min(100, Number(commissionForm.merchantDefault) || 0)),
+        updatedAt: nowTs()
       };
+
+      await setDoc(doc(db, 'settings', 'commission'), payload, { merge: true });
+
+      const cleanLocal: CommissionSettings = {
+        rider: payload.rider,
+        merchantDefault: payload.merchantDefault
+      };
+      setCommissionForm(cleanLocal);
+      setSavedCommissionSnapshot(JSON.stringify(cleanLocal));
+      setCommissionDocExists(true);
+
+      await logAuditEvent({
+        adminId: adminProfile?.uid || 'admin',
+        adminName: adminProfile?.name || 'Administrator',
+        adminEmail: adminProfile?.email,
+        action: 'UPDATE_COMMISSION_SETTINGS',
+        entityType: 'settings',
+        entityId: 'commission',
+        details: `Saved settings/commission: Rider (1st: ${payload.rider.single}%, 2nd: ${payload.rider.second}%, 3rd+: ${payload.rider.thirdPlus}%), Merchant default: ${payload.merchantDefault}%`
+      });
+
+      setConfirmSaveCommissionOpen(false);
+      showSuccess('Commission settings saved to settings/commission.');
+    } catch (err: any) {
+      showError(err);
+    } finally {
+      setSavingCommission(false);
+    }
+  };
+
+  // Open Migration Preview Modal ("Migrate old rates")
+  const handleOpenMigrationModal = async () => {
+    try {
+      setMigrationOpen(true);
+      setLoadingMigrationPreview(true);
+
+      const [ratesSnap, commSnap] = await Promise.all([
+        getDocs(collection(db, 'deliveryRates')),
+        getDoc(doc(db, 'settings', 'commission'))
+      ]);
+
+      const rateMap = new Map<string, any>();
+      ratesSnap.forEach((d) => rateMap.set(d.id, d.data()));
+
+      const plans: CityMigrationPlan[] = cities.map((c) => {
+        const raw = rateMap.get(c.id) || null;
+        const alreadySchema2 = Boolean(raw && raw.schema === 2 && raw.services);
+        const currentVersion = Number(raw?.version) || 0;
+        const { migratedServices, rows } = buildLegacyToV2Migration(raw);
+        return {
+          cityId: c.id,
+          cityName: c.name,
+          alreadySchema2,
+          currentVersion,
+          selected: !alreadySchema2,
+          rows,
+          migratedServices
+        };
+      });
+
+      setMigrationPlans(plans);
+      const firstUnmigrated = plans.find((p) => !p.alreadySchema2) || plans[0];
+      setMigrationPreviewCityId(firstUnmigrated?.cityId || '');
+      setCommissionWillInit(!commSnap.exists());
+    } catch (err: any) {
+      showError(err);
+      setMigrationOpen(false);
+    } finally {
+      setLoadingMigrationPreview(false);
+    }
+  };
+
+  const handleConfirmMigration = async () => {
+    const selectedPlans = migrationPlans.filter((p) => p.selected);
+    if (selectedPlans.length === 0 && !commissionWillInit) {
+      showError('Select at least one city to migrate.');
+      return;
     }
 
-    const parcelVehicleCfg = ratesConfig.parcel?.[calcParcelVehicle] || DEFAULT_PARCEL_VEHICLE_RATES;
-    const rates: ServiceRates =
-      calcService === 'parcel'
-        ? parcelVehicleCfg
-        : (ratesConfig[calcService] as ServiceRates) || DEFAULT_SERVICE_RATES;
+    try {
+      setRunningMigration(true);
+      const now = nowTs();
 
-    const baseFare = Number(rates.baseFare) || 0;
-    const includedKm = Number(rates.includedKm) || 0;
-    const perKm = Number(rates.perKm) || 0;
-    const extraKm = Math.max(0, calcDeliveryDistance - includedKm);
-    const distanceFee = extraKm * perKm;
-    let deliverySubtotal = baseFare + distanceFee;
+      for (const plan of selectedPlans) {
+        const nextVersion = (plan.currentVersion || 0) + 1;
+        await setDoc(
+          doc(db, 'deliveryRates', plan.cityId),
+          {
+            schema: 2,
+            version: nextVersion,
+            updatedAt: now,
+            services: plan.migratedServices
+          },
+          { merge: true }
+        );
+      }
 
-    if (rates.minFee && deliverySubtotal < rates.minFee) deliverySubtotal = rates.minFee;
-    if (rates.maxFee && deliverySubtotal > rates.maxFee) deliverySubtotal = rates.maxFee;
+      if (commissionWillInit) {
+        const defaultCommPayload = {
+          rider: { ...DEFAULT_COMMISSION_SETTINGS.rider },
+          merchantDefault: DEFAULT_COMMISSION_SETTINGS.merchantDefault,
+          updatedAt: now
+        };
+        await setDoc(doc(db, 'settings', 'commission'), defaultCommPayload, { merge: true });
+        setCommissionForm(DEFAULT_COMMISSION_SETTINGS);
+        setSavedCommissionSnapshot(JSON.stringify(DEFAULT_COMMISSION_SETTINGS));
+        setCommissionDocExists(true);
+      }
 
-    const peakEnabled =
-      calcService === 'parcel'
-        ? Boolean(parcelVehicleCfg.peakEnabled)
-        : Boolean(ratesConfig.surcharges?.peak?.enabled);
-    const peakMult =
-      calcService === 'parcel'
-        ? Number(parcelVehicleCfg.peakMultiplier || 1.2)
-        : Number(ratesConfig.surcharges?.peak?.multiplier || 1.2);
-    const nightEnabled =
-      calcService === 'parcel'
-        ? Boolean(parcelVehicleCfg.nightEnabled)
-        : Boolean(ratesConfig.surcharges?.night?.enabled);
-    const nightFlat =
-      calcService === 'parcel'
-        ? Number(parcelVehicleCfg.nightFlat || 25)
-        : Number(ratesConfig.surcharges?.night?.flat || 25);
+      await logAuditEvent({
+        adminId: adminProfile?.uid || 'admin',
+        adminName: adminProfile?.name || 'Administrator',
+        adminEmail: adminProfile?.email,
+        action: 'MIGRATE_OLD_RATES_SCHEMA_2',
+        entityType: 'deliveryRates',
+        entityId: selectedPlans.map((p) => p.cityId).join(',') || 'commission',
+        details: `Migrated ${selectedPlans.length} city rate doc(s) to Schema 2 (${selectedPlans
+          .map((p) => `${p.cityId}:v${(p.currentVersion || 0) + 1}`)
+          .join(', ')})${commissionWillInit ? '; initialized settings/commission defaults (10/20/30, merchant 15)' : ''}`
+      });
 
-    let surchargeTotal = 0;
-    if (calcIsPeak && peakEnabled) {
-      surchargeTotal += deliverySubtotal * (peakMult - 1);
+      setMigrationOpen(false);
+      showSuccess(
+        `Migrated ${selectedPlans.length} ${selectedPlans.length === 1 ? 'city' : 'cities'} to Schema 2${
+          commissionWillInit ? ' and initialized settings/commission' : ''
+        }.`
+      );
+
+      // Refresh active city and simulator cache
+      setSimCityRatesCache({});
+      if (activeCityId) {
+        await fetchCityRates(activeCityId);
+      }
+    } catch (err: any) {
+      showError(err);
+    } finally {
+      setRunningMigration(false);
     }
-    if (calcIsNight && nightEnabled) {
-      surchargeTotal += nightFlat;
+  };
+
+  // Simulator calculations
+  const simulatorServices = useMemo(() => {
+    if (simCityId === activeCityId) {
+      return resolveDraftToSchema2Services(ratesDraft);
     }
-
-    const totalDeliveryFee = deliverySubtotal + surchargeTotal;
-
-    // Service Fee calculation: Flat or Percent (applies to items subtotal + delivery fee)
-    let calculatedServiceFee = 0;
-    let feeBreakdownNote = '';
-    const feeType = rates.serviceFeeType || 'flat';
-    const rawFeeVal = Number(rates.serviceFee) || 0;
-
-    if (feeType === 'percent') {
-      const baseForPercent = calcItemSubtotal + totalDeliveryFee;
-      calculatedServiceFee = (baseForPercent * rawFeeVal) / 100;
-      feeBreakdownNote = `${rawFeeVal}% of (₱${calcItemSubtotal.toFixed(2)} items + ₱${totalDeliveryFee.toFixed(2)} delivery = ₱${baseForPercent.toFixed(2)})`;
-      if (rates.serviceFeeMin && calculatedServiceFee < rates.serviceFeeMin) {
-        calculatedServiceFee = rates.serviceFeeMin;
-        feeBreakdownNote += ` (bounded by min ₱${rates.serviceFeeMin})`;
-      }
-      if (rates.serviceFeeMax && rates.serviceFeeMax > 0 && calculatedServiceFee > rates.serviceFeeMax) {
-        calculatedServiceFee = rates.serviceFeeMax;
-        feeBreakdownNote += ` (capped by max ₱${rates.serviceFeeMax})`;
-      }
-    } else {
-      calculatedServiceFee = rawFeeVal;
-      feeBreakdownNote = `Flat ₱${rawFeeVal.toFixed(2)}`;
+    const raw = simCityRatesCache[simCityId];
+    if (raw?.schema === 2 && raw?.services) {
+      return resolveDraftToSchema2Services(parseDocToDraftServices(raw).draft);
     }
-
-    const grandTotal = calcItemSubtotal + totalDeliveryFee + calculatedServiceFee;
-    const driverCommission =
-      calcService === 'parcel'
-        ? Number(parcelVehicleCfg.driverShare ?? ratesConfig.riderCommissionPercent ?? 80)
-        : Number(ratesConfig.riderCommissionPercent ?? 80);
-    const driverCut = (totalDeliveryFee * driverCommission) / 100;
-    const platformMargin = (totalDeliveryFee - driverCut) + calculatedServiceFee;
-
-    return {
-      baseFare,
-      distanceFee,
-      serviceFee: calculatedServiceFee,
-      feeType,
-      feeBreakdownNote,
-      surcharges: surchargeTotal,
-      totalDeliveryFee,
-      itemsSubtotal: calcItemSubtotal,
-      grandTotal,
-      driverCut,
-      driverSharePercent: driverCommission,
-      platformMargin
-    };
-  }, [ratesConfig, calcService, calcParcelVehicle, calcDeliveryDistance, calcIsPeak, calcIsNight, calcItemSubtotal]);
-
-  // 2. Taxi Fare Calculator Calculation (Percent applies to ride fare + stop fee)
-  const calculatedTaxiFare = useMemo(() => {
-    const defaultV = DEFAULT_TAXI_RATES[calcTaxiVehicle];
-    const vRates: TaxiVehicleRates = ratesConfig?.rideRates?.[calcTaxiVehicle] || defaultV;
-
-    const baseFare = Number(vRates.baseFare) || 0;
-    const includedKm = Number(vRates.includedKm) || 0;
-    const perKm = Number(vRates.perKm) || 0;
-    const minFare = Number(vRates.minFare) || 0;
-    const perStopFee = Number(vRates.perStopFee) || 0;
-    const commissionPercent = Number(vRates.commissionPercent) ?? 15;
-
-    // Distance calculation
-    const extraKm = Math.max(0, calcTaxiDistance - includedKm);
-    const distanceFare = baseFare + (extraKm * perKm);
-
-    // Apply minimum fare
-    let rideFare = Math.max(minFare, distanceFare);
-
-    // Time of day multiplier simulation
-    if (calcTaxiTimeOfDay === 'peak') {
-      rideFare = rideFare * 1.2;
-    } else if (calcTaxiTimeOfDay === 'night') {
-      rideFare = rideFare + 30; // night diff
+    if (raw) {
+      return buildLegacyToV2Migration(raw).migratedServices;
     }
+    return DEFAULT_SCHEMA2_SERVICES;
+  }, [simCityId, activeCityId, ratesDraft, simCityRatesCache]);
 
-    const stopFee = Math.max(0, calcExtraStops) * perStopFee;
-    const rideSubtotal = rideFare + stopFee;
+  const simCityIsSchema2 = useMemo(() => {
+    if (simCityId === activeCityId) return ratesIsSchema2;
+    const raw = simCityRatesCache[simCityId];
+    return Boolean(raw && raw.schema === 2 && raw.services);
+  }, [simCityId, activeCityId, ratesIsSchema2, simCityRatesCache]);
 
-    // Service Fee: Flat or Percent
-    let calculatedServiceFee = 0;
-    let feeBreakdownNote = '';
-    const feeType = vRates.serviceFeeType || 'flat';
-    const rawFeeVal = Number(vRates.serviceFee) || 0;
+  const simulation = useMemo(
+    () =>
+      simulatePricingV2({
+        services: simulatorServices,
+        commission: commissionForm,
+        dispatch: dispatchSettings,
+        vat: vatConfig,
+        service: simService,
+        parcelVehicle: simParcelVehicle,
+        taxiVehicle: simTaxiVehicle,
+        bookingNumber: simBookingNumber,
+        tripKm: Math.max(0, simTripKm),
+        pickupKm: Math.max(0, simPickupKm),
+        itemsSubtotal: Math.max(0, simItemsSubtotal),
+        merchantVoucher: Math.max(0, simMerchantVoucher),
+        tip: Math.max(0, simTip),
+        isPeak: simIsPeak,
+        isNight: simIsNight,
+        deliveryOption: simDeliveryOption,
+        extraStops: Math.max(0, simExtraStops)
+      }),
+    [
+      simulatorServices,
+      commissionForm,
+      dispatchSettings,
+      vatConfig,
+      simService,
+      simParcelVehicle,
+      simTaxiVehicle,
+      simBookingNumber,
+      simTripKm,
+      simPickupKm,
+      simItemsSubtotal,
+      simMerchantVoucher,
+      simTip,
+      simIsPeak,
+      simIsNight,
+      simDeliveryOption,
+      simExtraStops
+    ]
+  );
 
-    if (feeType === 'percent') {
-      calculatedServiceFee = (rideSubtotal * rawFeeVal) / 100;
-      feeBreakdownNote = `${rawFeeVal}% of ride fare (₱${rideSubtotal.toFixed(2)})`;
-      if (vRates.serviceFeeMin && calculatedServiceFee < vRates.serviceFeeMin) {
-        calculatedServiceFee = vRates.serviceFeeMin;
-        feeBreakdownNote += ` (min ₱${vRates.serviceFeeMin})`;
-      }
-      if (vRates.serviceFeeMax && vRates.serviceFeeMax > 0 && calculatedServiceFee > vRates.serviceFeeMax) {
-        calculatedServiceFee = vRates.serviceFeeMax;
-        feeBreakdownNote += ` (max ₱${vRates.serviceFeeMax})`;
-      }
-    } else {
-      calculatedServiceFee = rawFeeVal;
-      feeBreakdownNote = `Flat ₱${rawFeeVal.toFixed(2)}`;
-    }
+  const activeCityName = cities.find((c) => c.id === activeCityId)?.name || activeCityId;
+  const emptyFieldsCount = useMemo(() => countEmptyDraftFields(ratesDraft), [ratesDraft]);
 
-    const total = rideSubtotal + calculatedServiceFee;
+  // Shared section renderer for any ServiceRatesV2Draft (or Parcel / Taxi variant)
+  const renderServiceFormSections = (opts: {
+    svcKey: Schema2ServiceKey;
+    draft: ServiceRatesV2Draft;
+    defaults: typeof DEFAULT_SCHEMA2_SERVICES.food;
+    pickupTitle: string;
+    serviceFeeWho: string;
+    serviceFeePercentHint: string;
+    supportsFreeDelivery: boolean;
+    extraDeliveryField?: React.ReactNode;
+    onChange: (updater: (prev: ServiceRatesV2Draft) => ServiceRatesV2Draft) => void;
+  }) => {
+    const {
+      draft,
+      defaults,
+      pickupTitle,
+      serviceFeeWho,
+      serviceFeePercentHint,
+      supportsFreeDelivery,
+      extraDeliveryField,
+      onChange
+    } = opts;
 
-    // Platform margin & Driver Net
-    const platformRideCommission = (rideFare * (commissionPercent / 100));
-    const platformMargin = platformRideCommission + calculatedServiceFee;
-    const driverNet = total - platformMargin;
+    return (
+      <div className="space-y-4">
+        {/* 1. Delivery fee (customer pays, rider earns) */}
+        <div className="p-4 rounded-2xl bg-gray-50/80 dark:bg-zinc-950/60 border border-gray-200/80 dark:border-zinc-800 space-y-3">
+          <div>
+            <h4 className="text-xs font-extrabold text-gray-900 dark:text-white">
+              Delivery fee (customer pays, rider earns)
+            </h4>
+            <p className="text-[11px] text-gray-500 dark:text-zinc-400">
+              Calculated from pickup point to drop-off: clamp(base + extra km × rate, min, max).
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+            <RateNumberField
+              label="Base fare"
+              value={draft.delivery.baseFare}
+              defaultValue={defaults.delivery.baseFare}
+              defaultText={`₱${defaults.delivery.baseFare}`}
+              unitPrefix="₱"
+              onChange={(val) =>
+                onChange((prev) => ({
+                  ...prev,
+                  delivery: { ...prev.delivery, baseFare: val }
+                }))
+              }
+            />
+            <RateNumberField
+              label="Included distance"
+              value={draft.delivery.includedKm}
+              defaultValue={defaults.delivery.includedKm}
+              defaultText={`${defaults.delivery.includedKm} km`}
+              step="0.5"
+              unitSuffix="km"
+              onChange={(val) =>
+                onChange((prev) => ({
+                  ...prev,
+                  delivery: { ...prev.delivery, includedKm: val }
+                }))
+              }
+            />
+            <RateNumberField
+              label="Per additional km"
+              value={draft.delivery.perKm}
+              defaultValue={defaults.delivery.perKm}
+              defaultText={`₱${defaults.delivery.perKm}/km`}
+              unitPrefix="₱"
+              onChange={(val) =>
+                onChange((prev) => ({
+                  ...prev,
+                  delivery: { ...prev.delivery, perKm: val }
+                }))
+              }
+            />
+            <RateNumberField
+              label="Minimum fee"
+              value={draft.delivery.minFee}
+              defaultValue={defaults.delivery.minFee}
+              defaultText={`₱${defaults.delivery.minFee}`}
+              unitPrefix="₱"
+              onChange={(val) =>
+                onChange((prev) => ({
+                  ...prev,
+                  delivery: { ...prev.delivery, minFee: val }
+                }))
+              }
+            />
+            <RateNumberField
+              label="Maximum fee"
+              value={draft.delivery.maxFee}
+              defaultValue={defaults.delivery.maxFee}
+              defaultText={`₱${defaults.delivery.maxFee}`}
+              unitPrefix="₱"
+              onChange={(val) =>
+                onChange((prev) => ({
+                  ...prev,
+                  delivery: { ...prev.delivery, maxFee: val }
+                }))
+              }
+            />
+            {extraDeliveryField}
+          </div>
+        </div>
 
-    return {
-      rideFare,
-      stopFee,
-      serviceFee: calculatedServiceFee,
-      feeType,
-      feeBreakdownNote,
-      total,
-      driverNet,
-      platformMargin,
-      commissionPercent
-    };
-  }, [ratesConfig, calcTaxiVehicle, calcTaxiDistance, calcExtraStops, calcTaxiTimeOfDay]);
+        {/* 2. Pick Up Fee (Merchant or Customer) */}
+        <div className="p-4 rounded-2xl bg-amber-50/40 dark:bg-amber-950/15 border border-amber-200/70 dark:border-amber-900/40 space-y-3">
+          <div>
+            <h4 className="text-xs font-extrabold text-amber-950 dark:text-amber-200">
+              {pickupTitle}
+            </h4>
+            <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+              Distance from rider location at acceptance to pickup; applies to the first booking of a batch only.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <RateNumberField
+              label="Base fee"
+              value={draft.pickup.baseFee}
+              defaultValue={defaults.pickup.baseFee}
+              defaultText={`₱${defaults.pickup.baseFee}`}
+              unitPrefix="₱"
+              onChange={(val) =>
+                onChange((prev) => ({
+                  ...prev,
+                  pickup: { ...prev.pickup, baseFee: val }
+                }))
+              }
+            />
+            <RateNumberField
+              label="Free distance"
+              value={draft.pickup.freeKm}
+              defaultValue={defaults.pickup.freeKm}
+              defaultText={`${defaults.pickup.freeKm} km`}
+              step="0.5"
+              unitSuffix="km"
+              onChange={(val) =>
+                onChange((prev) => ({
+                  ...prev,
+                  pickup: { ...prev.pickup, freeKm: val }
+                }))
+              }
+            />
+            <RateNumberField
+              label="Per additional km"
+              value={draft.pickup.perKm}
+              defaultValue={defaults.pickup.perKm}
+              defaultText={`₱${defaults.pickup.perKm}/km`}
+              unitPrefix="₱"
+              onChange={(val) =>
+                onChange((prev) => ({
+                  ...prev,
+                  pickup: { ...prev.pickup, perKm: val }
+                }))
+              }
+            />
+            <RateNumberField
+              label="Maximum"
+              value={draft.pickup.maxFee}
+              defaultValue={defaults.pickup.maxFee}
+              defaultText={`₱${defaults.pickup.maxFee}`}
+              unitPrefix="₱"
+              onChange={(val) =>
+                onChange((prev) => ({
+                  ...prev,
+                  pickup: { ...prev.pickup, maxFee: val }
+                }))
+              }
+            />
+          </div>
+        </div>
 
-  // 3. Delivery Option Previews (settings/dispatch adjustment preview on base fee)
-  const deliveryOptionPreviews = useMemo(() => {
-    const dSettings = dispatchSettings || DEFAULT_DISPATCH_SETTINGS;
-    const baseFee = calculatedDeliveryFee.totalDeliveryFee;
+        {/* 3. Service fee + Optional Peak/Night + Optional Free Delivery */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Service fee */}
+          <div className="p-4 rounded-2xl bg-gray-50/80 dark:bg-zinc-950/60 border border-gray-200/80 dark:border-zinc-800 space-y-3">
+            <div className="flex items-start justify-between gap-2 flex-wrap">
+              <div>
+                <h4 className="text-xs font-extrabold text-gray-900 dark:text-white flex items-center gap-2 flex-wrap">
+                  <span>Service fee</span>
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
+                    {serviceFeeWho}
+                  </span>
+                </h4>
+                <p className="text-[11px] text-gray-500 dark:text-zinc-400">
+                  Flat amount, or {serviceFeePercentHint} when Percent mode is selected.
+                </p>
+              </div>
+            </div>
 
-    const calcFee = (opt: typeof dSettings.options.priority) => {
-      if (opt.feeAdjustType === 'percent') {
-        const adjusted = baseFee * (1 + (Number(opt.feeAdjustValue) || 0) / 100);
-        return Math.max(0, Math.round(adjusted));
-      }
-      return Math.max(0, baseFee + (Number(opt.feeAdjustValue) || 0));
-    };
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] font-bold text-gray-700 dark:text-zinc-300 block mb-1">
+                  Fee Mode
+                </label>
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-gray-200/70 dark:bg-zinc-800">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChange((prev) => ({
+                        ...prev,
+                        serviceFee: { ...prev.serviceFee, mode: 'flat' }
+                      }))
+                    }
+                    className={`py-1.5 rounded-lg text-xs font-extrabold transition-all ${
+                      draft.serviceFee.mode === 'flat'
+                        ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-xs'
+                        : 'text-gray-600 dark:text-zinc-400'
+                    }`}
+                  >
+                    Flat (₱)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChange((prev) => ({
+                        ...prev,
+                        serviceFee: { ...prev.serviceFee, mode: 'percent' }
+                      }))
+                    }
+                    className={`py-1.5 rounded-lg text-xs font-extrabold transition-all ${
+                      draft.serviceFee.mode === 'percent'
+                        ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-xs'
+                        : 'text-gray-600 dark:text-zinc-400'
+                    }`}
+                  >
+                    Percent (%)
+                  </button>
+                </div>
+                <span className="text-[10px] text-gray-400 dark:text-zinc-500 mt-1 block">
+                  Default: {defaults.serviceFee.mode === 'flat' ? 'Flat (₱)' : 'Percent (%)'}
+                </span>
+              </div>
 
-    return {
-      priority: {
-        config: dSettings.options.priority,
-        fee: calcFee(dSettings.options.priority),
-        diff: dSettings.options.priority.feeAdjustValue
-      },
-      standard: {
-        config: dSettings.options.standard,
-        fee: calcFee(dSettings.options.standard),
-        diff: dSettings.options.standard.feeAdjustValue
-      },
-      saver: {
-        config: dSettings.options.saver,
-        fee: calcFee(dSettings.options.saver),
-        diff: dSettings.options.saver.feeAdjustValue
-      }
-    };
-  }, [dispatchSettings, calculatedDeliveryFee]);
+              <RateNumberField
+                label="Value"
+                value={draft.serviceFee.value}
+                defaultValue={defaults.serviceFee.value}
+                defaultText={
+                  defaults.serviceFee.mode === 'percent'
+                    ? `${defaults.serviceFee.value}%`
+                    : `₱${defaults.serviceFee.value}`
+                }
+                step={draft.serviceFee.mode === 'percent' ? '0.5' : '1'}
+                unitPrefix={draft.serviceFee.mode === 'flat' ? '₱' : undefined}
+                unitSuffix={draft.serviceFee.mode === 'percent' ? '%' : undefined}
+                onChange={(val) =>
+                  onChange((prev) => ({
+                    ...prev,
+                    serviceFee: { ...prev.serviceFee, value: val }
+                  }))
+                }
+              />
+            </div>
+          </div>
+
+          {/* Peak & Night Surcharges */}
+          <div className="p-4 rounded-2xl bg-gray-50/80 dark:bg-zinc-950/60 border border-gray-200/80 dark:border-zinc-800 space-y-3">
+            <div>
+              <h4 className="text-xs font-extrabold text-gray-900 dark:text-white">
+                Peak hours multiplier &amp; Night surcharge
+              </h4>
+              <p className="text-[11px] text-gray-500 dark:text-zinc-400">
+                Optional multipliers/surcharges applied to the delivery fee during busy or late hours.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Peak */}
+              <div className="p-3 rounded-xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 space-y-2">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="text-xs font-bold text-gray-800 dark:text-zinc-200">
+                    Peak hours multiplier
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={draft.peak.enabled}
+                    onChange={(e) =>
+                      onChange((prev) => ({
+                        ...prev,
+                        peak: { ...prev.peak, enabled: e.target.checked }
+                      }))
+                    }
+                    className="w-4 h-4 accent-amber-500 rounded"
+                  />
+                </label>
+                <RateNumberField
+                  label="Multiplier (×)"
+                  value={draft.peak.multiplier}
+                  defaultValue={defaults.peak.multiplier}
+                  defaultText={`${defaults.peak.multiplier}×`}
+                  step="0.05"
+                  unitSuffix="×"
+                  onChange={(val) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      peak: { ...prev.peak, multiplier: val }
+                    }))
+                  }
+                />
+              </div>
+
+              {/* Night */}
+              <div className="p-3 rounded-xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 space-y-2">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="text-xs font-bold text-gray-800 dark:text-zinc-200">
+                    Night surcharge
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={draft.night.enabled}
+                    onChange={(e) =>
+                      onChange((prev) => ({
+                        ...prev,
+                        night: { ...prev.night, enabled: e.target.checked }
+                      }))
+                    }
+                    className="w-4 h-4 accent-amber-500 rounded"
+                  />
+                </label>
+                <RateNumberField
+                  label="Night surcharge (₱)"
+                  value={draft.night.surcharge}
+                  defaultValue={defaults.night.surcharge}
+                  defaultText={`₱${defaults.night.surcharge}`}
+                  unitPrefix="₱"
+                  onChange={(val) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      night: { ...prev.night, surcharge: val }
+                    }))
+                  }
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* 4. Free delivery (food, convenience, pabili only) */}
+        {supportsFreeDelivery && draft.freeDelivery && (
+          <div className="p-4 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/15 border border-emerald-200/80 dark:border-emerald-900/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.freeDelivery.enabled)}
+                  onChange={(e) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      freeDelivery: {
+                        enabled: e.target.checked,
+                        minSubtotal: prev.freeDelivery?.minSubtotal ?? null
+                      }
+                    }))
+                  }
+                  className="w-4 h-4 accent-emerald-600 rounded"
+                />
+                <span className="text-xs font-extrabold text-emerald-950 dark:text-emerald-200">
+                  Free delivery over ₱__ (platform pays the rider)
+                </span>
+              </label>
+              <p className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 pl-6">
+                When enabled and items subtotal reaches this minimum, customer pays ₱0 delivery fee and the platform reimburses the rider.
+              </p>
+            </div>
+
+            <div className="w-full sm:w-56 shrink-0">
+              <RateNumberField
+                label="Minimum subtotal"
+                value={draft.freeDelivery.minSubtotal}
+                defaultValue={defaults.freeDelivery?.minSubtotal ?? 500}
+                defaultText={`₱${defaults.freeDelivery?.minSubtotal ?? 500}`}
+                unitPrefix="₱"
+                onChange={(val) =>
+                  onChange((prev) => ({
+                    ...prev,
+                    freeDelivery: {
+                      enabled: Boolean(prev.freeDelivery?.enabled),
+                      minSubtotal: val
+                    }
+                  }))
+                }
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0 max-w-full overflow-x-hidden">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-extrabold text-gray-900 dark:text-white tracking-tight">
-            Rates & Fares
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-2xl md:text-3xl font-extrabold text-gray-900 dark:text-white tracking-tight flex items-center gap-2.5 flex-wrap">
+            <Coins className="w-7 h-7 text-amber-500 shrink-0" />
+            <span>Rates and Fares</span>
           </h1>
-          <p className="text-sm text-gray-500 dark:text-zinc-400 mt-0.5">
-            Configure delivery fees, taxi fares per vehicle, driver commissions, and interactive fare calculators by city.
+          <p className="text-xs sm:text-sm text-gray-500 dark:text-zinc-400 mt-0.5">
+            Schema 2 city delivery &amp; pickup rates, batch commission tiers, and end-to-end margin simulator.
           </p>
         </div>
 
-        <button
-          onClick={() => {
-            setEditingCity(null);
-            setCityName('');
-            setCityProvince('');
-            setCityLat(9.7392);
-            setCityLng(118.7353);
-            setCityRadiusKm(15);
-            setCityStatus('active');
-            setCityModalOpen(true);
-          }}
-          className="delivio-btn-yellow px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" /> Add Coverage City
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleOpenMigrationModal}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold border border-amber-400 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/50 flex items-center gap-1.5 transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Migrate old rates</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setEditingCity(null);
+              setCityName('');
+              setCityProvince('');
+              setCityLat(9.7392);
+              setCityLng(118.7353);
+              setCityRadiusKm(15);
+              setCityStatus('active');
+              setCityModalOpen(true);
+            }}
+            className="delivio-btn-yellow px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add Coverage City</span>
+          </button>
+        </div>
       </div>
 
-      {/* Cities Selector & Status Bar */}
-      <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-4 shadow-xs">
-        <span className="text-xs font-bold uppercase tracking-wider text-gray-400 block mb-3">
-          Configured Operational Cities
-        </span>
+      {/* Coverage-City Strip & Picker */}
+      <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-4 shadow-xs space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <span className="text-xs font-bold uppercase tracking-wider text-gray-400">
+            Coverage Cities
+          </span>
 
-        <div className="flex flex-wrap gap-2.5">
+          {/* Quick City Dropdown Picker for phone / fast switching */}
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <label className="text-[11px] font-bold text-gray-500 dark:text-zinc-400 shrink-0">
+              Selected City:
+            </label>
+            <select
+              value={activeCityId}
+              onChange={(e) => requestCityChange(e.target.value)}
+              className="flex-1 sm:w-52 px-3 py-1.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-extrabold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-400"
+            >
+              {cities.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.status})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
           {cities.map((city) => {
             const isSelected = activeCityId === city.id;
             return (
               <div
                 key={city.id}
-                onClick={() => setActiveCityId(city.id)}
-                className={`p-3 rounded-xl border flex items-center gap-3 cursor-pointer transition-all ${
+                onClick={() => requestCityChange(city.id)}
+                className={`p-3 rounded-xl border flex items-center justify-between gap-2 cursor-pointer transition-all min-w-0 ${
                   isSelected
                     ? 'border-amber-400 bg-amber-50/70 dark:bg-amber-950/30 text-amber-950 dark:text-amber-200 shadow-xs'
                     : 'border-gray-200 dark:border-zinc-800 hover:bg-gray-50 dark:hover:bg-zinc-800 text-gray-800 dark:text-zinc-300'
                 }`}
               >
-                <MapPin className="w-4 h-4 text-amber-500" />
-                <div>
-                  <div className="font-bold text-xs">{city.name}</div>
-                  <div className="text-[10px] text-gray-400">
-                    Radius: {city.radiusKm || 15} km • {city.status}
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <MapPin className="w-4 h-4 text-amber-500 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-bold text-xs truncate">{city.name}</div>
+                    <div className="text-[10px] text-gray-400 truncate">
+                      Radius: {city.radiusKm || 15} km • {city.status}
+                    </div>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 ml-2" onClick={(e) => e.stopPropagation()}>
+                <div
+                  className="flex items-center gap-1 shrink-0"
+                  onClick={(e) => e.stopPropagation()}
+                >
                   <button
+                    type="button"
                     onClick={() => {
                       setEditingCity(city);
                       setCityName(city.name);
@@ -1070,6 +1463,7 @@ export const DeliveryRates: React.FC = () => {
                     <Edit className="w-3.5 h-3.5" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => handleToggleCityStatus(city)}
                     className={`p-1 rounded-md ${
                       city.status === 'active'
@@ -1087,1632 +1481,679 @@ export const DeliveryRates: React.FC = () => {
         </div>
       </div>
 
-      {/* Main Mode Tabs: Customer Delivery Rates vs. Rider Pay vs. Taxi Fares */}
-      <div className="flex flex-wrap gap-2.5 border-b border-gray-200 dark:border-zinc-800 pb-2">
+      {/* Main Mode Tabs: Delivery Rates | Commission | Simulator */}
+      <div className="flex flex-wrap gap-2 border-b border-gray-200 dark:border-zinc-800 pb-3">
         <button
-          onClick={() => setActiveMainTab('delivery')}
+          type="button"
+          onClick={() => requestTabChange('delivery')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold transition-all ${
-            activeMainTab === 'delivery'
+            activeTab === 'delivery'
               ? 'bg-amber-400 text-black shadow-xs'
-              : 'bg-white dark:bg-zinc-900 text-gray-600 dark:text-zinc-400 hover:bg-gray-100 border border-gray-200 dark:border-zinc-800'
+              : 'bg-white dark:bg-zinc-900 text-gray-600 dark:text-zinc-400 hover:bg-gray-100 dark:hover:bg-zinc-800 border border-gray-200 dark:border-zinc-800'
           }`}
         >
-          <Bike className="w-4 h-4" />
-          <span>Customer Delivery Rates</span>
+          <Truck className="w-4 h-4 shrink-0" />
+          <span>Delivery Rates</span>
+          {ratesDirty && (
+            <span
+              className="w-2 h-2 rounded-full bg-red-500 ring-2 ring-white dark:ring-zinc-900"
+              title="Unsaved changes"
+            />
+          )}
         </button>
 
         <button
-          onClick={() => setActiveMainTab('riderPay')}
+          type="button"
+          onClick={() => requestTabChange('commission')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold transition-all ${
-            activeMainTab === 'riderPay'
+            activeTab === 'commission'
               ? 'bg-amber-400 text-black shadow-xs'
-              : 'bg-white dark:bg-zinc-900 text-gray-600 dark:text-zinc-400 hover:bg-gray-100 border border-gray-200 dark:border-zinc-800'
+              : 'bg-white dark:bg-zinc-900 text-gray-600 dark:text-zinc-400 hover:bg-gray-100 dark:hover:bg-zinc-800 border border-gray-200 dark:border-zinc-800'
           }`}
         >
-          <Wallet className="w-4 h-4" />
-          <span>Rider Pay</span>
+          <Percent className="w-4 h-4 shrink-0" />
+          <span>Commission</span>
+          {commissionDirty && (
+            <span
+              className="w-2 h-2 rounded-full bg-red-500 ring-2 ring-white dark:ring-zinc-900"
+              title="Unsaved changes"
+            />
+          )}
         </button>
 
         <button
-          onClick={() => setActiveMainTab('taxi')}
+          type="button"
+          onClick={() => requestTabChange('simulator')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold transition-all ${
-            activeMainTab === 'taxi'
+            activeTab === 'simulator'
               ? 'bg-amber-400 text-black shadow-xs'
-              : 'bg-white dark:bg-zinc-900 text-gray-600 dark:text-zinc-400 hover:bg-gray-100 border border-gray-200 dark:border-zinc-800'
+              : 'bg-white dark:bg-zinc-900 text-gray-600 dark:text-zinc-400 hover:bg-gray-100 dark:hover:bg-zinc-800 border border-gray-200 dark:border-zinc-800'
           }`}
         >
-          <Car className="w-4 h-4" />
-          <span>Delivio Taxi Fares (Per Vehicle)</span>
+          <Calculator className="w-4 h-4 shrink-0" />
+          <span>Simulator</span>
         </button>
       </div>
 
-      {/* 1. CUSTOMER DELIVERY RATES SECTION */}
-      {ratesConfig && activeMainTab === 'delivery' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Delivery Rates Form */}
-          <div className="lg:col-span-2 bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-5 shadow-xs space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-100 dark:border-zinc-800 pb-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="font-extrabold text-base text-gray-900 dark:text-white">
-                    Customer Delivery Rates for {cities.find((c) => c.id === activeCityId)?.name || activeCityId}
-                  </h3>
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
-                    Customer Fee
-                  </span>
+      {/* TAB 1: DELIVERY RATES (6 Service Cards) */}
+      {activeTab === 'delivery' && (
+        <div className="space-y-5">
+          {/* City Rates Toolbar */}
+          <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-base sm:text-lg font-extrabold text-gray-900 dark:text-white">
+                    Delivery Rates for {activeCityName}
+                  </h2>
+                  {ratesIsSchema2 ? (
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                      Schema 2 • v{ratesVersion}
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                      No Schema 2 saved yet (legacy calculation active)
+                    </span>
+                  )}
+                  {ratesDirty && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                      <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                      Unsaved changes
+                    </span>
+                  )}
                 </div>
-                <p className="text-xs text-gray-500">
-                  Customer-facing delivery pricing schedule (base fare, distance per km, and platform fees). For courier compensation, see the <strong>Rider Pay</strong> tab.
+                <p className="text-xs text-gray-500 dark:text-zinc-400">
+                  Saved in <code className="font-mono text-amber-600">deliveryRates/{activeCityId || '{cityId}'}</code>. Customer pays Delivery + Service Fee; Rider earns Delivery + Pick Up Fee (first booking of batch only).
                 </p>
               </div>
 
-              <button
-                onClick={() => setConfirmSaveRatesModal(true)}
-                className="delivio-btn-yellow px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs self-start sm:self-auto"
-              >
-                <Save className="w-4 h-4" /> Save Rate Schedule
-              </button>
-            </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {emptyFieldsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleFillEmptyWithDefaults}
+                    className="px-3 py-2 rounded-xl text-xs font-bold border border-gray-300 dark:border-zinc-700 text-gray-700 dark:text-zinc-200 hover:bg-gray-50 dark:hover:bg-zinc-800 flex items-center gap-1.5"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Fill {emptyFieldsCount} empty with defaults</span>
+                  </button>
+                )}
 
-            {/* Service sub-tabs */}
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              {DELIVERY_SERVICES.map((srv) => (
                 <button
-                  key={srv}
-                  onClick={() => setActiveServiceTab(srv)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize transition-all flex items-center gap-1.5 ${
-                    activeServiceTab === srv
-                      ? 'bg-amber-400 text-black shadow-xs font-black'
-                      : 'bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-zinc-400 hover:bg-gray-200'
-                  }`}
+                  type="button"
+                  onClick={() => setConfirmSaveRatesOpen(true)}
+                  disabled={savingRates || loadingRates || !activeCityId}
+                  className="delivio-btn-yellow px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-xs"
                 >
-                  <span>{srv.replace('_', ' ')}</span>
-                  {srv === 'parcel' && parcelMigrated && (
-                    <span className="px-1.5 py-0.2 rounded text-[9px] font-black bg-amber-900/15 text-amber-900 dark:bg-amber-300/20 dark:text-amber-200">
-                      Migrated
-                    </span>
-                  )}
+                  {savingRates ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                  <span>Save Delivery Rates</span>
                 </button>
-              ))}
+              </div>
             </div>
 
-            {/* Parcel Vehicle Sub-Tabs & Status Banners */}
-            {activeServiceTab === 'parcel' && (
-              <div className="space-y-3">
-                <div className="flex flex-wrap gap-2 p-1.5 rounded-xl bg-gray-100 dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700">
+            {!ratesIsSchema2 && !loadingRates && (
+              <div className="p-3.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  This city does not have Schema 2 rates yet, so apps still use the old calculation until you run{' '}
                   <button
                     type="button"
-                    onClick={() => setActiveParcelVehicleTab('motorcycle')}
-                    className={`flex-1 min-w-[140px] py-2 px-3 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center gap-2 ${
-                      activeParcelVehicleTab === 'motorcycle'
-                        ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-xs border border-amber-300 dark:border-amber-700'
-                        : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-white'
-                    }`}
+                    onClick={handleOpenMigrationModal}
+                    className="underline font-extrabold hover:text-amber-700"
                   >
-                    <Bike className="w-4 h-4 text-amber-500" />
-                    <span>Motorcycle</span>
-                    {parcelMigrated && (
-                      <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                        Migrated - review and save
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveParcelVehicleTab('sedan')}
-                    className={`flex-1 min-w-[180px] py-2 px-3 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center gap-2 ${
-                      activeParcelVehicleTab === 'sedan'
-                        ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-xs border border-amber-300 dark:border-amber-700'
-                        : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-white'
-                    }`}
-                  >
-                    <Car className="w-4 h-4 text-blue-500" />
-                    <span>Sedan (4 and 8 wheel cars)</span>
-                    {!sedanConfigured && (
-                      <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-red-100 text-red-700 dark:bg-red-950/70 dark:text-red-300">
-                        Not set yet
-                      </span>
-                    )}
-                  </button>
+                    Migrate old rates
+                  </button>{' '}
+                  or fill in and save Schema 2 rates below.
                 </div>
-
-                {parcelMigrated && (
-                  <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 flex items-center justify-between gap-3 text-xs">
-                    <div className="flex items-center gap-2.5 text-amber-900 dark:text-amber-200">
-                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                      <div>
-                        <span className="font-extrabold">Migrated - review and save:</span>{' '}
-                        <span>
-                          Existing city parcel fares were copied into <strong>Motorcycle</strong> (with max weight 20 kg). Review values and save to persist the new structure.
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {activeParcelVehicleTab === 'sedan' && !sedanConfigured && (
-                  <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                    <div className="flex items-start gap-2.5 text-red-900 dark:text-red-200">
-                      <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                      <div>
-                        <span className="font-black uppercase tracking-wide block">
-                          Sedan fares not set yet
-                        </span>
-                        <span className="text-[11px] text-red-800 dark:text-red-300">
-                          Starting values below mirror Motorcycle (with max weight 100 kg). <code>parcel.sedan</code> will not be written to Firestore until you explicitly save on this Sedan tab.
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmSaveRatesModal(true)}
-                      className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
-                    >
-                      <Save className="w-3.5 h-3.5" /> Save Sedan Fares
-                    </button>
-                  </div>
-                )}
               </div>
             )}
 
-            {/* Rate Inputs */}
-            {(() => {
-              const activeFormRates: Partial<ParcelVehicleRates> =
-                activeServiceTab === 'parcel'
-                  ? ratesConfig.parcel?.[activeParcelVehicleTab] || DEFAULT_PARCEL_VEHICLE_RATES
-                  : (ratesConfig[activeServiceTab] as ServiceRates) || DEFAULT_SERVICE_RATES;
-              const activeDriverShare =
-                activeServiceTab === 'parcel'
-                  ? Number(activeFormRates.driverShare ?? ratesConfig.riderCommissionPercent ?? 80)
-                  : Number(ratesConfig.riderCommissionPercent ?? 80);
-              const activePeakEnabled =
-                activeServiceTab === 'parcel'
-                  ? Boolean(activeFormRates.peakEnabled)
-                  : Boolean(ratesConfig.surcharges?.peak?.enabled);
-              const activePeakMultiplier =
-                activeServiceTab === 'parcel'
-                  ? Number(activeFormRates.peakMultiplier ?? 1.2)
-                  : Number(ratesConfig.surcharges?.peak?.multiplier ?? 1.2);
-              const activeNightEnabled =
-                activeServiceTab === 'parcel'
-                  ? Boolean(activeFormRates.nightEnabled)
-                  : Boolean(ratesConfig.surcharges?.night?.enabled);
-              const activeNightFlat =
-                activeServiceTab === 'parcel'
-                  ? Number(activeFormRates.nightFlat ?? 25)
-                  : Number(ratesConfig.surcharges?.night?.flat ?? 25);
-
-              return (
-                <>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div>
-                      <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                        Base Fare (₱)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={activeFormRates.baseFare || 0}
-                        onChange={(e) => updateDeliveryRateField('baseFare', Number(e.target.value))}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                        Included Distance (km)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.1"
-                        value={activeFormRates.includedKm || 0}
-                        onChange={(e) => updateDeliveryRateField('includedKm', Number(e.target.value))}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                        Per Additional Km (₱)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        value={activeFormRates.perKm || 0}
-                        onChange={(e) => updateDeliveryRateField('perKm', Number(e.target.value))}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                        Minimum Fee (₱)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={activeFormRates.minFee || 0}
-                        onChange={(e) => updateDeliveryRateField('minFee', Number(e.target.value))}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                        Maximum Fee (₱)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={activeFormRates.maxFee || 0}
-                        onChange={(e) => updateDeliveryRateField('maxFee', Number(e.target.value))}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                      />
-                    </div>
-
-                    {activeServiceTab === 'parcel' && (
-                      <div>
-                        <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                          Max weight (kg)
-                        </label>
-                        <input
-                          type="number"
-                          min="1"
-                          step="1"
-                          value={
-                            activeFormRates.maxWeightKg ??
-                            (activeParcelVehicleTab === 'sedan' ? 100 : 20)
-                          }
-                          onChange={(e) => updateDeliveryRateField('maxWeightKg', Number(e.target.value))}
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                        />
-                        <span className="text-[10px] text-gray-400 mt-0.5 block">
-                          Default: {activeParcelVehicleTab === 'sedan' ? '100 kg' : '20 kg'}
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Platform Service Fee Configuration */}
-                    <div className="sm:col-span-2 p-3.5 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 space-y-3">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div>
-                          <label className="block text-xs font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300">
-                            Platform Service Fee
-                          </label>
-                          <p className="text-[11px] text-amber-700/80 dark:text-amber-400/80">
-                            Charged to customer. If percent, applies to items subtotal + delivery fee.
-                          </p>
-                        </div>
-                        <div className="inline-flex rounded-lg border border-amber-300 dark:border-amber-800 p-0.5 bg-white dark:bg-zinc-900">
-                          <button
-                            type="button"
-                            onClick={() => updateDeliveryRateField('serviceFeeType', 'flat')}
-                            className={`px-3 py-1 text-xs font-bold rounded-md transition-colors ${
-                              (activeFormRates.serviceFeeType || 'flat') === 'flat'
-                                ? 'bg-amber-500 text-white shadow-xs'
-                                : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-white'
-                            }`}
-                          >
-                            Flat ₱
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => updateDeliveryRateField('serviceFeeType', 'percent')}
-                            className={`px-3 py-1 text-xs font-bold rounded-md transition-colors ${
-                              activeFormRates.serviceFeeType === 'percent'
-                                ? 'bg-amber-500 text-white shadow-xs'
-                                : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-white'
-                            }`}
-                          >
-                            Percent %
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <label className="block text-[11px] font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                            {activeFormRates.serviceFeeType === 'percent' ? 'Fee Rate (%)' : 'Flat Fee (₱)'}
-                          </label>
-                          <input
-                            type="number"
-                            min="0"
-                            step={activeFormRates.serviceFeeType === 'percent' ? '0.1' : '1'}
-                            value={activeFormRates.serviceFee || 0}
-                            onChange={(e) => updateDeliveryRateField('serviceFee', Number(e.target.value))}
-                            className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-amber-600"
-                          />
-                        </div>
-
-                        {activeFormRates.serviceFeeType === 'percent' && (
-                          <>
-                            <div>
-                              <label className="block text-[11px] font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                                Min Fee Cap (₱) <span className="text-gray-400 lowercase">(optional)</span>
-                              </label>
-                              <input
-                                type="number"
-                                min="0"
-                                value={activeFormRates.serviceFeeMin || 0}
-                                onChange={(e) => updateDeliveryRateField('serviceFeeMin', Number(e.target.value))}
-                                placeholder="e.g. 5"
-                                className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[11px] font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                                Max Fee Cap (₱) <span className="text-gray-400 lowercase">(0 = no cap)</span>
-                              </label>
-                              <input
-                                type="number"
-                                min="0"
-                                value={activeFormRates.serviceFeeMax || 0}
-                                onChange={(e) => updateDeliveryRateField('serviceFeeMax', Number(e.target.value))}
-                                placeholder="0"
-                                className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                              />
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Driver Share & Surcharges Section */}
-                  <div className="pt-4 border-t border-gray-100 dark:border-zinc-800 space-y-4">
-                    <div>
-                      <label className="block text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-zinc-300 mb-1">
-                        {activeServiceTab === 'parcel'
-                          ? `Driver Share for Parcel ${activeParcelVehicleTab === 'sedan' ? 'Sedan' : 'Motorcycle'} (% of delivery fee)`
-                          : 'Driver Commission Share (% of delivery fee paid to driver)'}
-                      </label>
-                      <div className="flex items-center gap-3">
-                        <input
-                          type="range"
-                          min="50"
-                          max="95"
-                          value={activeDriverShare}
-                          onChange={(e) => {
-                            if (activeServiceTab === 'parcel') {
-                              updateDeliveryRateField('driverShare', Number(e.target.value));
-                            } else {
-                              setRatesConfig({
-                                ...ratesConfig,
-                                riderCommissionPercent: Number(e.target.value)
-                              });
-                            }
-                          }}
-                          className="flex-1 accent-amber-500"
-                        />
-                        <span className="font-black text-sm text-gray-900 dark:text-white w-12 text-right">
-                          {activeDriverShare}%
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Surcharges */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                      <div className="p-4 rounded-xl border border-gray-200 dark:border-zinc-800 bg-gray-50 dark:bg-zinc-850 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-xs text-gray-900 dark:text-white">
-                            Peak Hours Multiplier
-                          </span>
-                          <input
-                            type="checkbox"
-                            checked={activePeakEnabled}
-                            onChange={(e) => {
-                              if (activeServiceTab === 'parcel') {
-                                updateDeliveryRateField('peakEnabled', e.target.checked);
-                              } else {
-                                setRatesConfig({
-                                  ...ratesConfig,
-                                  surcharges: {
-                                    ...ratesConfig.surcharges,
-                                    peak: {
-                                      ...ratesConfig.surcharges.peak,
-                                      enabled: e.target.checked
-                                    }
-                                  }
-                                });
-                              }
-                            }}
-                            className="w-4 h-4 rounded-sm text-amber-500"
-                          />
-                        </div>
-                        <input
-                          type="number"
-                          step="0.05"
-                          min="1.0"
-                          max="2.5"
-                          value={activePeakMultiplier}
-                          onChange={(e) => {
-                            if (activeServiceTab === 'parcel') {
-                              updateDeliveryRateField('peakMultiplier', Number(e.target.value));
-                            } else {
-                              setRatesConfig({
-                                ...ratesConfig,
-                                surcharges: {
-                                  ...ratesConfig.surcharges,
-                                  peak: {
-                                    ...ratesConfig.surcharges.peak,
-                                    multiplier: Number(e.target.value)
-                                  }
-                                }
-                              });
-                            }
-                          }}
-                          disabled={!activePeakEnabled}
-                          className="w-full px-3 py-1.5 rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold disabled:opacity-40"
-                        />
-                      </div>
-
-                      <div className="p-4 rounded-xl border border-gray-200 dark:border-zinc-800 bg-gray-50 dark:bg-zinc-850 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-xs text-gray-900 dark:text-white">
-                            Night Time Flat Surcharge (₱)
-                          </span>
-                          <input
-                            type="checkbox"
-                            checked={activeNightEnabled}
-                            onChange={(e) => {
-                              if (activeServiceTab === 'parcel') {
-                                updateDeliveryRateField('nightEnabled', e.target.checked);
-                              } else {
-                                setRatesConfig({
-                                  ...ratesConfig,
-                                  surcharges: {
-                                    ...ratesConfig.surcharges,
-                                    night: {
-                                      ...ratesConfig.surcharges.night,
-                                      enabled: e.target.checked
-                                    }
-                                  }
-                                });
-                              }
-                            }}
-                            className="w-4 h-4 rounded-sm text-amber-500"
-                          />
-                        </div>
-                        <input
-                          type="number"
-                          min="0"
-                          value={activeNightFlat}
-                          onChange={(e) => {
-                            if (activeServiceTab === 'parcel') {
-                              updateDeliveryRateField('nightFlat', Number(e.target.value));
-                            } else {
-                              setRatesConfig({
-                                ...ratesConfig,
-                                surcharges: {
-                                  ...ratesConfig.surcharges,
-                                  night: {
-                                    ...ratesConfig.surcharges.night,
-                                    flat: Number(e.target.value)
-                                  }
-                                }
-                              });
-                            }
-                          }}
-                          disabled={!activeNightEnabled}
-                          className="w-full px-3 py-1.5 rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold disabled:opacity-40"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </>
-              );
-            })()}
-          </div>
-
-          {/* Delivery Fee Simulator */}
-          <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-5 shadow-xs space-y-5">
-            <div className="flex items-center gap-2">
-              <Calculator className="w-5 h-5 text-amber-500" />
-              <h3 className="font-bold text-base text-gray-900 dark:text-white">
-                Delivery Fee Simulator
-              </h3>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block uppercase font-semibold text-gray-500 mb-1">Service</label>
-                <select
-                  value={calcService}
-                  onChange={(e) => setCalcService(e.target.value as any)}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-gray-900 dark:text-white capitalize"
-                >
-                  {DELIVERY_SERVICES.map((s) => (
-                    <option key={s} value={s}>
-                      {s.replace('_', ' ')}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {calcService === 'parcel' && (
-                <div>
-                  <label className="block uppercase font-semibold text-gray-500 mb-1">
-                    Parcel vehicle
-                  </label>
-                  <select
-                    value={calcParcelVehicle}
-                    onChange={(e) => setCalcParcelVehicle(e.target.value as ParcelVehicleType)}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-gray-900 dark:text-white"
-                  >
-                    <option value="motorcycle">Motorcycle</option>
-                    <option value="sedan">Sedan (4 and 8 wheel cars)</option>
-                  </select>
-                  {calcParcelVehicle === 'sedan' && !sedanConfigured && (
-                    <span className="text-[10px] text-red-600 dark:text-red-400 font-semibold mt-1 block">
-                      Sedan fares not set yet (using draft copy of Motorcycle)
-                    </span>
-                  )}
-                </div>
-              )}
-
-              <div>
-                <label className="block uppercase font-semibold text-gray-500 mb-1">
-                  Cart Items Subtotal (₱)
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="10"
-                  value={calcItemSubtotal}
-                  onChange={(e) => setCalcItemSubtotal(Math.max(0, Number(e.target.value)))}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block uppercase font-semibold text-gray-500 mb-1">
-                  Trip Distance ({calcDeliveryDistance} km)
-                </label>
-                <input
-                  type="range"
-                  min="0.5"
-                  max="30"
-                  step="0.5"
-                  value={calcDeliveryDistance}
-                  onChange={(e) => setCalcDeliveryDistance(Number(e.target.value))}
-                  className="w-full accent-amber-500"
-                />
-              </div>
-
-              <div className="space-y-1.5 pt-1">
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={calcIsPeak}
-                    onChange={(e) => setCalcIsPeak(e.target.checked)}
-                    className="w-4 h-4 rounded-sm text-amber-500"
-                  />
-                  <span className="text-xs font-semibold text-gray-700 dark:text-zinc-300">
-                    Simulate Peak Demand Surge
-                  </span>
-                </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={calcIsNight}
-                    onChange={(e) => setCalcIsNight(e.target.checked)}
-                    className="w-4 h-4 rounded-sm text-amber-500"
-                  />
-                  <span className="text-xs font-semibold text-gray-700 dark:text-zinc-300">
-                    Simulate Late Night Delivery (10PM - 5AM)
-                  </span>
-                </label>
-              </div>
-            </div>
-
-            {/* Calculated Breakdown Card */}
-            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 space-y-2 text-xs">
-              <div className="flex justify-between text-gray-700 dark:text-zinc-300">
-                <span>Items Subtotal:</span>
-                <span className="font-semibold">₱{calculatedDeliveryFee.itemsSubtotal.toFixed(2)}</span>
-              </div>
-              <div className="flex justify-between text-amber-900 dark:text-amber-300">
-                <span>Base Fare:</span>
-                <span>₱{calculatedDeliveryFee.baseFare.toFixed(2)}</span>
-              </div>
-              <div className="flex justify-between text-amber-900 dark:text-amber-300">
-                <span>Distance Fee:</span>
-                <span>₱{calculatedDeliveryFee.distanceFee.toFixed(2)}</span>
-              </div>
-              {calculatedDeliveryFee.surcharges > 0 && (
-                <div className="flex justify-between text-amber-900 dark:text-amber-300 font-bold">
-                  <span>Surcharges:</span>
-                  <span>+₱{calculatedDeliveryFee.surcharges.toFixed(2)}</span>
-                </div>
-              )}
-              <div className="flex justify-between text-amber-900 dark:text-amber-300 font-semibold pt-1 border-t border-amber-200/60 dark:border-amber-900/40">
-                <span>Delivery Fee Subtotal:</span>
-                <span>₱{calculatedDeliveryFee.totalDeliveryFee.toFixed(2)}</span>
-              </div>
-              <div className="flex justify-between text-amber-900 dark:text-amber-300">
-                <span>
-                  Platform Service Fee{' '}
-                  <span className="text-[10px] text-amber-700 dark:text-amber-400 block sm:inline">
-                    ({calculatedDeliveryFee.feeBreakdownNote})
-                  </span>
-                </span>
-                <span className="font-bold">₱{calculatedDeliveryFee.serviceFee.toFixed(2)}</span>
-              </div>
-
-              <div className="pt-2 border-t border-amber-200 dark:border-amber-900 flex justify-between font-black text-sm text-gray-900 dark:text-white">
-                <span>Total Customer Pays:</span>
-                <span className="text-amber-600">₱{calculatedDeliveryFee.grandTotal.toFixed(2)}</span>
-              </div>
-
-              <div className="pt-2 border-t border-amber-200 dark:border-amber-900 space-y-1">
-                <div className="flex justify-between font-bold text-emerald-600 text-xs">
-                  <span>Driver Payout ({calculatedDeliveryFee.driverSharePercent}% of delivery):</span>
-                  <span>₱{calculatedDeliveryFee.driverCut.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between text-[11px] text-gray-600 dark:text-zinc-400">
-                  <span>Platform Margin (retained delivery + fee):</span>
-                  <span className="font-bold text-gray-900 dark:text-white">₱{calculatedDeliveryFee.platformMargin.toFixed(2)}</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Delivery Option Price Previews (Priority / Standard / Saver) */}
-            <div className="p-4 rounded-2xl bg-white dark:bg-zinc-850 border border-gray-200 dark:border-zinc-700/80 space-y-3 text-xs">
-              <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-zinc-700">
-                <span className="font-extrabold text-[11px] uppercase tracking-wider text-gray-700 dark:text-zinc-300 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                  Option Price Preview (settings/dispatch)
-                </span>
-                <span className="text-[10px] text-gray-400 font-semibold">
-                  Base Fee: ₱{calculatedDeliveryFee.totalDeliveryFee.toFixed(2)}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-300 dark:border-amber-800">
-                  <span className="block font-black text-xs text-amber-700 dark:text-amber-400">Priority</span>
-                  <span className="block font-black text-sm text-gray-900 dark:text-white mt-0.5">
-                    ₱{deliveryOptionPreviews.priority.fee.toFixed(2)}
-                  </span>
-                  <span className="block text-[9px] font-bold text-amber-600 mt-0.5">
-                    {deliveryOptionPreviews.priority.diff >= 0 ? `+₱${deliveryOptionPreviews.priority.diff}` : `-₱${Math.abs(deliveryOptionPreviews.priority.diff)}`}
-                  </span>
-                  <span className="block text-[8px] text-gray-400 mt-1">Direct (0m hold)</span>
-                </div>
-
-                <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-300 dark:border-blue-800">
-                  <span className="block font-black text-xs text-blue-700 dark:text-blue-400">Standard</span>
-                  <span className="block font-black text-sm text-gray-900 dark:text-white mt-0.5">
-                    ₱{deliveryOptionPreviews.standard.fee.toFixed(2)}
-                  </span>
-                  <span className="block text-[9px] font-bold text-blue-600 mt-0.5">
-                    {deliveryOptionPreviews.standard.diff === 0 ? 'Base' : `${deliveryOptionPreviews.standard.diff >= 0 ? '+' : ''}₱${deliveryOptionPreviews.standard.diff}`}
-                  </span>
-                  <span className="block text-[8px] text-gray-400 mt-1">Batch 2 (5m hold)</span>
-                </div>
-
-                <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-300 dark:border-emerald-800">
-                  <span className="block font-black text-xs text-emerald-700 dark:text-emerald-400">Saver</span>
-                  <span className="block font-black text-sm text-gray-900 dark:text-white mt-0.5">
-                    ₱{deliveryOptionPreviews.saver.fee.toFixed(2)}
-                  </span>
-                  <span className="block text-[9px] font-bold text-emerald-600 mt-0.5">
-                    {deliveryOptionPreviews.saver.diff <= 0 ? `-₱${Math.abs(deliveryOptionPreviews.saver.diff)}` : `+₱${deliveryOptionPreviews.saver.diff}`}
-                  </span>
-                  <span className="block text-[8px] text-gray-400 mt-1">Batch 3 (10m hold)</span>
-                </div>
-              </div>
-
-              <div className="pt-2 border-t border-dashed border-gray-200 dark:border-zinc-700 text-[10px] text-gray-500 dark:text-zinc-400 flex items-start gap-1.5">
-                <Info className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
-                <span>
-                  <strong>Customer Delivery Fee:</strong> What the customer pays on checkout. <strong>Rider Pay:</strong> The actual compensation paid to the driver per booking + pickup, managed in the Rider Pay tab.
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 2. RIDER PAY SECTION */}
-      {ratesConfig && activeMainTab === 'riderPay' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Rider Pay Configuration Form */}
-          <div className="lg:col-span-2 bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-5 shadow-xs space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-100 dark:border-zinc-800 pb-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="font-extrabold text-base text-gray-900 dark:text-white">
-                    Rider Pay Rates for {cities.find((c) => c.id === activeCityId)?.name || activeCityId}
-                  </h3>
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                    Courier Earnings
-                  </span>
-                </div>
-                <p className="text-xs text-gray-500">
-                  Saved in <code className="font-mono text-amber-600">deliveryRates/{'{cityId}'}.riderPay</code>. Governs driver compensation for single & batched deliveries.
-                </p>
-              </div>
-
-              <button
-                onClick={() => setConfirmSaveRatesModal(true)}
-                disabled={savingRates}
-                className="delivio-btn-yellow px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs self-start sm:self-auto"
-              >
-                {savingRates ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                Save Rider Pay
-              </button>
-            </div>
-
-            {/* Explanatory Rule Banner */}
-            <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 flex items-start gap-3">
-              <HelpCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-              <div className="space-y-1.5 text-xs text-gray-700 dark:text-zinc-300">
-                <span className="font-black text-amber-900 dark:text-amber-200 block uppercase tracking-wider">
-                  How Rider Pay is Calculated
-                </span>
-                <p className="leading-relaxed">
-                  A booking pays <strong>minFare + max(0, km - includedKm) &times; perKmExtra</strong> with <strong>km</strong> = road distance merchant to customer.
-                </p>
-                <p className="leading-relaxed">
-                  The pickup fee is paid once per batch: <strong>minFare + max(0, km - freeKm) &times; perKmExtra</strong> with <strong>km</strong> = road distance from the rider at accept time to the first merchant.
-                </p>
-                <div className="pt-1 text-[11px] text-amber-800 dark:text-amber-400 font-bold flex items-center gap-1">
-                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>"Customer delivery fee" (rates above) is what the user pays &ne; "Rider pay" (guaranteed driver payout).</span>
-                </div>
-              </div>
-            </div>
-
-            {/* 1. Single Booking Tier */}
-            <div className="p-4 rounded-2xl bg-gray-50/70 dark:bg-zinc-850 border border-gray-200 dark:border-zinc-800 space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-gray-200 dark:border-zinc-700/60">
-                <div className="flex items-center gap-2">
-                  <div className="p-1.5 rounded-lg bg-amber-400 text-black">
-                    <UserCheck className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h4 className="font-black text-xs uppercase tracking-wider text-gray-900 dark:text-white">
-                      Single Booking Pay (riderPay.single)
-                    </h4>
-                    <p className="text-[11px] text-gray-400">
-                      Applied when an order is completed alone (Priority or non-batched delivery)
-                    </p>
-                  </div>
-                </div>
-                <span className="text-[10px] font-bold text-gray-400">Defaults: 35 / 2km / ₱8</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-600 dark:text-zinc-400 mb-1">
-                    Minimum Fare (₱)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={ratesConfig.riderPay?.single?.minFare ?? 35}
-                    onChange={(e) => updateRiderPayField('single', 'minFare', e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-black text-gray-900 dark:text-white"
-                  />
-                  <span className="text-[10px] text-gray-400 mt-0.5 block">Default: ₱35</span>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-600 dark:text-zinc-400 mb-1">
-                    Included Distance (km)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    value={ratesConfig.riderPay?.single?.includedKm ?? 2}
-                    onChange={(e) => updateRiderPayField('single', 'includedKm', e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-black text-gray-900 dark:text-white"
-                  />
-                  <span className="text-[10px] text-gray-400 mt-0.5 block">Default: 2 km</span>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-600 dark:text-zinc-400 mb-1">
-                    Extra per Km (₱/km)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    value={ratesConfig.riderPay?.single?.perKmExtra ?? 8}
-                    onChange={(e) => updateRiderPayField('single', 'perKmExtra', e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-black text-amber-600"
-                  />
-                  <span className="text-[10px] text-gray-400 mt-0.5 block">Default: ₱8/km</span>
-                </div>
-              </div>
-            </div>
-
-            {/* 1b. Parcel - Sedan (single booking) Tier */}
-            <div className="p-4 rounded-2xl bg-gray-50/70 dark:bg-zinc-850 border border-gray-200 dark:border-zinc-800 space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-gray-200 dark:border-zinc-700/60">
-                <div className="flex items-center gap-2">
-                  <div className="p-1.5 rounded-lg bg-blue-500 text-white">
-                    <Car className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h4 className="font-black text-xs uppercase tracking-wider text-gray-900 dark:text-white">
-                      Parcel - Sedan (single booking) (riderPay.parcelSedan)
-                    </h4>
-                    <p className="text-[11px] text-gray-400">
-                      Applied for Sedan parcel orders (4 and 8 wheel cars). Motorcycle parcels use riderPay.single.
-                    </p>
-                  </div>
-                </div>
-                <span className="text-[10px] font-bold text-gray-400">Defaults: same as single</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-600 dark:text-zinc-400 mb-1">
-                    Minimum Fare (₱)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={
-                      ratesConfig.riderPay?.parcelSedan?.minFare ??
-                      ratesConfig.riderPay?.single?.minFare ??
-                      35
-                    }
-                    onChange={(e) => updateRiderPayField('parcelSedan', 'minFare', e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-black text-gray-900 dark:text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-600 dark:text-zinc-400 mb-1">
-                    Included Distance (km)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    value={
-                      ratesConfig.riderPay?.parcelSedan?.includedKm ??
-                      ratesConfig.riderPay?.single?.includedKm ??
-                      2
-                    }
-                    onChange={(e) => updateRiderPayField('parcelSedan', 'includedKm', e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-black text-gray-900 dark:text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-600 dark:text-zinc-400 mb-1">
-                    Extra per Km (₱/km)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    value={
-                      ratesConfig.riderPay?.parcelSedan?.perKmExtra ??
-                      ratesConfig.riderPay?.single?.perKmExtra ??
-                      8
-                    }
-                    onChange={(e) => updateRiderPayField('parcelSedan', 'perKmExtra', e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-black text-blue-600"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* 2. Batched Bookings Tier (Double & Triple+) */}
-            <div className="p-4 rounded-2xl bg-gray-50/70 dark:bg-zinc-850 border border-gray-200 dark:border-zinc-800 space-y-4">
-              <div className="flex items-center justify-between pb-2 border-b border-gray-200 dark:border-zinc-700/60">
-                <div className="flex items-center gap-2">
-                  <div className="p-1.5 rounded-lg bg-blue-500 text-white">
-                    <Layers className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h4 className="font-black text-xs uppercase tracking-wider text-gray-900 dark:text-white">
-                      Batched Bookings Pay (riderPay.double)
-                    </h4>
-                    <p className="text-[11px] text-gray-400">
-                      Tiered payout per booking when 2 or more orders are grouped in a single trip
-                    </p>
-                  </div>
-                </div>
-                <span className="text-[10px] font-bold text-gray-400">Multi-drop batching</span>
-              </div>
-
-              {/* 1st Booking */}
-              <div className="p-3 rounded-xl bg-white dark:bg-zinc-800/80 border border-gray-200 dark:border-zinc-700/70 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-extrabold text-xs text-gray-900 dark:text-white flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-blue-500" />
-                    1st Booking in Batch (double.first)
-                  </span>
-                  <span className="text-[10px] text-gray-400 font-semibold">Defaults: 35 / 2km / ₱8</span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-[10px] font-bold text-gray-500 dark:text-zinc-400 mb-0.5">Min Fare (₱)</label>
-                    <input
-                      type="number"
-                      value={ratesConfig.riderPay?.double?.first?.minFare ?? 35}
-                      onChange={(e) => updateRiderPayDoubleField('first', 'minFare', e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-850 font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-gray-500 dark:text-zinc-400 mb-0.5">Included Km</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={ratesConfig.riderPay?.double?.first?.includedKm ?? 2}
-                      onChange={(e) => updateRiderPayDoubleField('first', 'includedKm', e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-850 font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-gray-500 dark:text-zinc-400 mb-0.5">Extra per Km (₱)</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={ratesConfig.riderPay?.double?.first?.perKmExtra ?? 8}
-                      onChange={(e) => updateRiderPayDoubleField('first', 'perKmExtra', e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-850 font-bold text-blue-600"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* 2nd Booking */}
-              <div className="p-3 rounded-xl bg-white dark:bg-zinc-800/80 border border-gray-200 dark:border-zinc-700/70 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-extrabold text-xs text-gray-900 dark:text-white flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                    2nd Booking in Batch (double.second)
-                  </span>
-                  <span className="text-[10px] text-gray-400 font-semibold">Defaults: 25 / 2km / ₱6</span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-[10px] font-bold text-gray-500 dark:text-zinc-400 mb-0.5">Min Fare (₱)</label>
-                    <input
-                      type="number"
-                      value={ratesConfig.riderPay?.double?.second?.minFare ?? 25}
-                      onChange={(e) => updateRiderPayDoubleField('second', 'minFare', e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-850 font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-gray-500 dark:text-zinc-400 mb-0.5">Included Km</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={ratesConfig.riderPay?.double?.second?.includedKm ?? 2}
-                      onChange={(e) => updateRiderPayDoubleField('second', 'includedKm', e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-850 font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-gray-500 dark:text-zinc-400 mb-0.5">Extra per Km (₱)</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={ratesConfig.riderPay?.double?.second?.perKmExtra ?? 6}
-                      onChange={(e) => updateRiderPayDoubleField('second', 'perKmExtra', e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-850 font-bold text-emerald-600"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* 3rd & Later Booking */}
-              <div className="p-3 rounded-xl bg-white dark:bg-zinc-800/80 border border-gray-200 dark:border-zinc-700/70 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-extrabold text-xs text-gray-900 dark:text-white flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-purple-500" />
-                    3rd & Any Later Booking (double.third)
-                  </span>
-                  <span className="text-[10px] text-gray-400 font-semibold">Defaults: 20 / 2km / ₱5</span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-[10px] font-bold text-gray-500 dark:text-zinc-400 mb-0.5">Min Fare (₱)</label>
-                    <input
-                      type="number"
-                      value={ratesConfig.riderPay?.double?.third?.minFare ?? 20}
-                      onChange={(e) => updateRiderPayDoubleField('third', 'minFare', e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-850 font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-gray-500 dark:text-zinc-400 mb-0.5">Included Km</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={ratesConfig.riderPay?.double?.third?.includedKm ?? 2}
-                      onChange={(e) => updateRiderPayDoubleField('third', 'includedKm', e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-850 font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-gray-500 dark:text-zinc-400 mb-0.5">Extra per Km (₱)</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={ratesConfig.riderPay?.double?.third?.perKmExtra ?? 5}
-                      onChange={(e) => updateRiderPayDoubleField('third', 'perKmExtra', e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-850 font-bold text-purple-600"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* 3. Pickup Fee Tier */}
-            <div className="p-4 rounded-2xl bg-gray-50/70 dark:bg-zinc-850 border border-gray-200 dark:border-zinc-800 space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-gray-200 dark:border-zinc-700/60">
-                <div className="flex items-center gap-2">
-                  <div className="p-1.5 rounded-lg bg-amber-400 text-black">
-                    <Navigation className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h4 className="font-black text-xs uppercase tracking-wider text-gray-900 dark:text-white">
-                      Batch Pickup Fee (riderPay.pickup)
-                    </h4>
-                    <p className="text-[11px] text-gray-400">
-                      Paid once per batch: rider acceptance point &rarr; first merchant store
-                    </p>
-                  </div>
-                </div>
-                <span className="text-[10px] font-bold text-gray-400">Defaults: 10 / 1km free / ₱6</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-600 dark:text-zinc-400 mb-1">
-                    Base / Min Pickup Fare (₱)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={ratesConfig.riderPay?.pickup?.minFare ?? 10}
-                    onChange={(e) => updateRiderPayField('pickup', 'minFare', e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-black text-gray-900 dark:text-white"
-                  />
-                  <span className="text-[10px] text-gray-400 mt-0.5 block">Default: ₱10</span>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-600 dark:text-zinc-400 mb-1">
-                    Free Pickup Distance (km)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    value={ratesConfig.riderPay?.pickup?.freeKm ?? 1}
-                    onChange={(e) => updateRiderPayField('pickup', 'freeKm', e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-black text-gray-900 dark:text-white"
-                  />
-                  <span className="text-[10px] text-gray-400 mt-0.5 block">Default: 1 km</span>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-600 dark:text-zinc-400 mb-1">
-                    Extra per Km (₱/km)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    value={ratesConfig.riderPay?.pickup?.perKmExtra ?? 6}
-                    onChange={(e) => updateRiderPayField('pickup', 'perKmExtra', e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-black text-amber-600"
-                  />
-                  <span className="text-[10px] text-gray-400 mt-0.5 block">Default: ₱6/km</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Interactive Rider Pay Calculator */}
-          <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-5 shadow-xs space-y-5">
-            <div className="flex items-center gap-2">
-              <Calculator className="w-5 h-5 text-amber-500" />
-              <h3 className="font-bold text-base text-gray-900 dark:text-white">
-                Rider Pay Calculator
-              </h3>
-            </div>
-
-            <div className="space-y-4 text-xs">
-              {/* Batch Mode Selector */}
-              <div>
-                <label className="block uppercase font-bold text-gray-500 mb-1.5">
-                  Trip Batch Type
-                </label>
-                <div className="grid grid-cols-3 gap-1.5 p-1 bg-gray-100 dark:bg-zinc-800 rounded-xl">
-                  <button
-                    type="button"
-                    onClick={() => setCalcRiderPayMode('single')}
-                    className={`py-1.5 rounded-lg font-bold text-xs transition-all ${
-                      calcRiderPayMode === 'single'
-                        ? 'bg-amber-400 text-black shadow-xs'
-                        : 'text-gray-600 dark:text-zinc-400 hover:text-black dark:hover:text-white'
-                    }`}
-                  >
-                    Single (1)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCalcRiderPayMode('double')}
-                    className={`py-1.5 rounded-lg font-bold text-xs transition-all ${
-                      calcRiderPayMode === 'double'
-                        ? 'bg-amber-400 text-black shadow-xs'
-                        : 'text-gray-600 dark:text-zinc-400 hover:text-black dark:hover:text-white'
-                    }`}
-                  >
-                    Double (2)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCalcRiderPayMode('triple')}
-                    className={`py-1.5 rounded-lg font-bold text-xs transition-all ${
-                      calcRiderPayMode === 'triple'
-                        ? 'bg-amber-400 text-black shadow-xs'
-                        : 'text-gray-600 dark:text-zinc-400 hover:text-black dark:hover:text-white'
-                    }`}
-                  >
-                    Triple (3)
-                  </button>
-                </div>
-              </div>
-
-              {calcRiderPayMode === 'single' && (
-                <div>
-                  <label className="block uppercase font-bold text-gray-500 mb-1.5">
-                    Single Booking Vehicle Tier
-                  </label>
-                  <div className="grid grid-cols-2 gap-1.5 p-1 bg-gray-100 dark:bg-zinc-800 rounded-xl">
-                    <button
-                      type="button"
-                      onClick={() => setCalcRiderSingleVehicle('standard')}
-                      className={`py-1.5 px-2 rounded-lg font-bold text-[11px] transition-all ${
-                        calcRiderSingleVehicle === 'standard'
-                          ? 'bg-amber-400 text-black shadow-xs'
-                          : 'text-gray-600 dark:text-zinc-400 hover:text-black dark:hover:text-white'
-                      }`}
-                    >
-                      Standard / Motorcycle Parcel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCalcRiderSingleVehicle('parcelSedan')}
-                      className={`py-1.5 px-2 rounded-lg font-bold text-[11px] transition-all ${
-                        calcRiderSingleVehicle === 'parcelSedan'
-                          ? 'bg-blue-500 text-white shadow-xs'
-                          : 'text-gray-600 dark:text-zinc-400 hover:text-black dark:hover:text-white'
-                      }`}
-                    >
-                      Parcel — Sedan
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Pickup Distance */}
-              <div>
-                <div className="flex justify-between items-center mb-1">
-                  <label className="uppercase font-bold text-gray-500">
-                    Pickup Distance ({calcRiderPickupDist} km)
-                  </label>
-                  <span className="text-[10px] text-gray-400">Rider &rarr; 1st Shop</span>
-                </div>
-                <input
-                  type="range"
-                  min="0.1"
-                  max="10"
-                  step="0.1"
-                  value={calcRiderPickupDist}
-                  onChange={(e) => setCalcRiderPickupDist(Number(e.target.value))}
-                  className="w-full accent-amber-500"
-                />
-              </div>
-
-              {/* Order 1 Distance */}
-              <div>
-                <div className="flex justify-between items-center mb-1">
-                  <label className="uppercase font-bold text-gray-500">
-                    Order 1 Distance ({calcRiderOrder1Dist} km)
-                  </label>
-                  <span className="text-[10px] text-gray-400">Shop 1 &rarr; Customer 1</span>
-                </div>
-                <input
-                  type="range"
-                  min="0.5"
-                  max="20"
-                  step="0.5"
-                  value={calcRiderOrder1Dist}
-                  onChange={(e) => setCalcRiderOrder1Dist(Number(e.target.value))}
-                  className="w-full accent-amber-500"
-                />
-              </div>
-
-              {/* Order 2 Distance (if double or triple) */}
-              {(calcRiderPayMode === 'double' || calcRiderPayMode === 'triple') && (
-                <div>
-                  <div className="flex justify-between items-center mb-1">
-                    <label className="uppercase font-bold text-gray-500">
-                      Order 2 Distance ({calcRiderOrder2Dist} km)
-                    </label>
-                    <span className="text-[10px] text-gray-400">Shop 2 &rarr; Customer 2</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.5"
-                    max="20"
-                    step="0.5"
-                    value={calcRiderOrder2Dist}
-                    onChange={(e) => setCalcRiderOrder2Dist(Number(e.target.value))}
-                    className="w-full accent-blue-500"
-                  />
-                </div>
-              )}
-
-              {/* Order 3 Distance (if triple) */}
-              {calcRiderPayMode === 'triple' && (
-                <div>
-                  <div className="flex justify-between items-center mb-1">
-                    <label className="uppercase font-bold text-gray-500">
-                      Order 3 Distance ({calcRiderOrder3Dist} km)
-                    </label>
-                    <span className="text-[10px] text-gray-400">Shop 3 &rarr; Customer 3</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.5"
-                    max="20"
-                    step="0.5"
-                    value={calcRiderOrder3Dist}
-                    onChange={(e) => setCalcRiderOrder3Dist(Number(e.target.value))}
-                    className="w-full accent-purple-500"
-                  />
-                </div>
-              )}
-            </div>
-
-            {/* Calculated Breakdown Card */}
-            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 space-y-2.5 text-xs">
-              <span className="font-extrabold text-[11px] uppercase tracking-wider text-amber-900 dark:text-amber-200 block pb-1 border-b border-amber-200/60 dark:border-amber-900/40">
-                Courier Payout Breakdown ({calcRiderPayMode.toUpperCase()})
+            {/* Quick jump anchor pills */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mr-1">
+                Jump to:
               </span>
-
-              <div className="flex justify-between text-gray-700 dark:text-zinc-300">
-                <span>Batch Pickup Fee ({calcRiderPickupDist} km):</span>
-                <span className="font-bold text-gray-900 dark:text-white">₱{calculatedRiderPay.pickupFare.toFixed(2)}</span>
-              </div>
-
-              <div className="flex justify-between text-gray-700 dark:text-zinc-300">
-                <span>Booking 1 Fare ({calcRiderOrder1Dist} km):</span>
-                <span className="font-bold text-gray-900 dark:text-white">₱{calculatedRiderPay.booking1Fare.toFixed(2)}</span>
-              </div>
-
-              {(calcRiderPayMode === 'double' || calcRiderPayMode === 'triple') && (
-                <div className="flex justify-between text-gray-700 dark:text-zinc-300">
-                  <span>Booking 2 Fare ({calcRiderOrder2Dist} km):</span>
-                  <span className="font-bold text-gray-900 dark:text-white">₱{calculatedRiderPay.booking2Fare.toFixed(2)}</span>
-                </div>
-              )}
-
-              {calcRiderPayMode === 'triple' && (
-                <div className="flex justify-between text-gray-700 dark:text-zinc-300">
-                  <span>Booking 3 Fare ({calcRiderOrder3Dist} km):</span>
-                  <span className="font-bold text-gray-900 dark:text-white">₱{calculatedRiderPay.booking3Fare.toFixed(2)}</span>
-                </div>
-              )}
-
-              <div className="pt-2 border-t border-amber-300 dark:border-amber-800 flex justify-between font-black text-sm text-gray-900 dark:text-white">
-                <span>Rider Batch Total:</span>
-                <span className="text-amber-600 text-base">₱{calculatedRiderPay.totalRiderPay.toFixed(2)}</span>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-white/70 dark:bg-zinc-900/80 border border-amber-200 dark:border-amber-900/40 flex justify-between items-center text-xs">
-                <span className="font-bold text-gray-600 dark:text-zinc-400">
-                  Average Pay per Booking ({calculatedRiderPay.orderCount}):
-                </span>
-                <span className="font-black text-emerald-600">
-                  ₱{calculatedRiderPay.avgPerBooking.toFixed(2)} / order
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 3. TAXI FARES SECTION */}
-      {ratesConfig && activeMainTab === 'taxi' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Taxi Rates Form */}
-          <div className="lg:col-span-2 bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-5 shadow-xs space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-100 dark:border-zinc-800 pb-4">
-              <div>
-                <h3 className="font-extrabold text-base text-gray-900 dark:text-white">
-                  Delivio Taxi Fares for {cities.find((c) => c.id === activeCityId)?.name || activeCityId}
-                </h3>
-                <p className="text-xs text-gray-500">
-                  Saved in <code className="font-mono text-amber-600">deliveryRates/{'{cityId}'}.rideRates.{'{vehicleType}'}</code>
-                </p>
-              </div>
-
-              <button
-                onClick={() => setConfirmSaveRatesModal(true)}
-                className="delivio-btn-yellow px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs self-start sm:self-auto"
-              >
-                <Save className="w-4 h-4" /> Save Delivio Taxi Fares
-              </button>
-            </div>
-
-            {/* Vehicle sub-tabs */}
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              {VEHICLE_TYPES.map((vt) => {
-                const currentVRates = ratesConfig.rideRates?.[vt.id] || DEFAULT_TAXI_RATES[vt.id];
-                const isEnabled = currentVRates.enabled !== false;
-
+              {SERVICE_META.map((meta) => {
+                const Icon = meta.icon;
                 return (
                   <button
-                    key={vt.id}
-                    onClick={() => setActiveVehicleTab(vt.id)}
-                    className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
-                      activeVehicleTab === vt.id
-                        ? 'bg-amber-400 text-black shadow-xs font-black'
-                        : 'bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-zinc-400 hover:bg-gray-200'
-                    }`}
+                    key={meta.key}
+                    type="button"
+                    onClick={() => {
+                      document
+                        .getElementById(`rate-card-${meta.key}`)
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-zinc-300 hover:bg-amber-100 dark:hover:bg-amber-950/40 hover:text-amber-900 dark:hover:text-amber-200 flex items-center gap-1.5 transition-colors"
                   >
-                    <span>{vt.name}</span>
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        isEnabled ? 'bg-emerald-500' : 'bg-gray-400'
-                      }`}
-                    />
+                    <Icon className="w-3.5 h-3.5 text-amber-500" />
+                    <span>{meta.label}</span>
                   </button>
                 );
               })}
             </div>
-
-            {/* Selected Vehicle Settings */}
-            {(() => {
-              const currentVRates: TaxiVehicleRates =
-                ratesConfig.rideRates?.[activeVehicleTab] || DEFAULT_TAXI_RATES[activeVehicleTab];
-
-              return (
-                <div className="space-y-5">
-                  {/* Enabled toggle banner */}
-                  <div className="p-3.5 rounded-xl border border-gray-200 dark:border-zinc-800 bg-gray-50 dark:bg-zinc-850 flex items-center justify-between">
-                    <div>
-                      <span className="font-bold text-xs text-gray-900 dark:text-white block">
-                        Enable Delivio Taxi for {VEHICLE_LABELS[activeVehicleTab]} in {cities.find((c) => c.id === activeCityId)?.name}
-                      </span>
-                      <span className="text-[11px] text-gray-500">
-                        When disabled, customers in this city cannot book {VEHICLE_LABELS[activeVehicleTab]} rides.
-                      </span>
-                    </div>
-
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={currentVRates.enabled !== false}
-                        onChange={(e) => updateTaxiRateField('enabled', e.target.checked)}
-                        className="w-4 h-4 rounded-sm text-amber-500"
-                      />
-                      <span className="text-xs font-bold text-gray-700 dark:text-zinc-200">
-                        {currentVRates.enabled !== false ? 'Active' : 'Disabled'}
-                      </span>
-                    </label>
-                  </div>
-
-                  {/* 8 Fare Fields */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-                    <div>
-                      <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                        Base Fare (₱)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={currentVRates.baseFare || 0}
-                        onChange={(e) => updateTaxiRateField('baseFare', Number(e.target.value))}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                        Included Distance (km)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        value={currentVRates.includedKm || 0}
-                        onChange={(e) => updateTaxiRateField('includedKm', Number(e.target.value))}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                        Per Additional Km (₱)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        value={currentVRates.perKm || 0}
-                        onChange={(e) => updateTaxiRateField('perKm', Number(e.target.value))}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                        Minimum Fare (₱)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={currentVRates.minFare || 0}
-                        onChange={(e) => updateTaxiRateField('minFare', Number(e.target.value))}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                        Per Extra Stop Fee (₱)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={currentVRates.perStopFee || 0}
-                        onChange={(e) => updateTaxiRateField('perStopFee', Number(e.target.value))}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                      />
-                    </div>
-
-                    {/* Platform Service Fee Configuration */}
-                    <div className="sm:col-span-2 p-3.5 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 space-y-3">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div>
-                          <label className="block text-xs font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300">
-                            Platform Service Fee
-                          </label>
-                          <p className="text-[11px] text-amber-700/80 dark:text-amber-400/80">
-                            Charged to rider. If percent, applies to ride fare + extra stop fees.
-                          </p>
-                        </div>
-                        <div className="inline-flex rounded-lg border border-amber-300 dark:border-amber-800 p-0.5 bg-white dark:bg-zinc-900">
-                          <button
-                            type="button"
-                            onClick={() => updateTaxiRateField('serviceFeeType', 'flat')}
-                            className={`px-3 py-1 text-xs font-bold rounded-md transition-colors ${
-                              (currentVRates.serviceFeeType || 'flat') === 'flat'
-                                ? 'bg-amber-500 text-white shadow-xs'
-                                : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-white'
-                            }`}
-                          >
-                            Flat ₱
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => updateTaxiRateField('serviceFeeType', 'percent')}
-                            className={`px-3 py-1 text-xs font-bold rounded-md transition-colors ${
-                              currentVRates.serviceFeeType === 'percent'
-                                ? 'bg-amber-500 text-white shadow-xs'
-                                : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-white'
-                            }`}
-                          >
-                            Percent %
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <label className="block text-[11px] font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                            {currentVRates.serviceFeeType === 'percent' ? 'Fee Rate (%)' : 'Flat Fee (₱)'}
-                          </label>
-                          <input
-                            type="number"
-                            min="0"
-                            step={currentVRates.serviceFeeType === 'percent' ? '0.1' : '1'}
-                            value={currentVRates.serviceFee || 0}
-                            onChange={(e) => updateTaxiRateField('serviceFee', Number(e.target.value))}
-                            className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-amber-600"
-                          />
-                        </div>
-
-                        {currentVRates.serviceFeeType === 'percent' && (
-                          <>
-                            <div>
-                              <label className="block text-[11px] font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                                Min Fee Cap (₱) <span className="text-gray-400 lowercase">(optional)</span>
-                              </label>
-                              <input
-                                type="number"
-                                min="0"
-                                value={currentVRates.serviceFeeMin || 0}
-                                onChange={(e) => updateTaxiRateField('serviceFeeMin', Number(e.target.value))}
-                                placeholder="e.g. 5"
-                                className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[11px] font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                                Max Fee Cap (₱) <span className="text-gray-400 lowercase">(0 = no cap)</span>
-                              </label>
-                              <input
-                                type="number"
-                                min="0"
-                                value={currentVRates.serviceFeeMax || 0}
-                                onChange={(e) => updateTaxiRateField('serviceFeeMax', Number(e.target.value))}
-                                placeholder="0"
-                                className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                              />
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                        Platform Commission Share (%)
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="number"
-                          min="0"
-                          max="50"
-                          value={currentVRates.commissionPercent ?? 15}
-                          onChange={(e) => updateTaxiRateField('commissionPercent', Number(e.target.value))}
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
-                        />
-                        <span className="text-xs text-gray-400 font-bold">%</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
           </div>
 
-          {/* Interactive Taxi Fare Calculator */}
-          <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-5 shadow-xs space-y-5">
-            <div className="flex items-center gap-2">
-              <Calculator className="w-5 h-5 text-amber-500" />
-              <h3 className="font-bold text-base text-gray-900 dark:text-white">
-                Delivio Taxi Fare Calculator
-              </h3>
+          {loadingRates ? (
+            <div className="p-12 bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl flex items-center justify-center gap-2 text-xs text-gray-500">
+              <Loader2 className="w-5 h-5 animate-spin text-amber-500" />
+              <span>Loading rates for {activeCityName}...</span>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {SERVICE_META.map((meta) => {
+                const Icon = meta.icon;
+
+                // Standard service card (Food, Mart, Pabili, Instant)
+                if (
+                  meta.key === 'food' ||
+                  meta.key === 'convenience' ||
+                  meta.key === 'pabili' ||
+                  meta.key === 'instant'
+                ) {
+                  const sKey = meta.key;
+                  const sDraft = ratesDraft[sKey];
+                  const sDefaults = DEFAULT_SCHEMA2_SERVICES[sKey];
+
+                  return (
+                    <section
+                      key={sKey}
+                      id={`rate-card-${sKey}`}
+                      className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-gray-100 dark:border-zinc-800">
+                        <div className="flex items-center gap-3">
+                          <div className="p-2.5 rounded-xl bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400">
+                            <Icon className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <h3 className="text-sm sm:text-base font-extrabold text-gray-900 dark:text-white">
+                              {meta.label}
+                            </h3>
+                            <p className="text-xs text-gray-500 dark:text-zinc-400">
+                              {meta.subtitle}
+                            </p>
+                          </div>
+                        </div>
+
+                        <span className="text-[11px] font-mono text-gray-400 self-start sm:self-center">
+                          services.{sKey}
+                        </span>
+                      </div>
+
+                      {renderServiceFormSections({
+                        svcKey: sKey,
+                        draft: sDraft,
+                        defaults: sDefaults,
+                        pickupTitle: meta.pickupTitle,
+                        serviceFeeWho: meta.serviceFeeWho,
+                        serviceFeePercentHint: meta.serviceFeePercentHint,
+                        supportsFreeDelivery: meta.supportsFreeDelivery,
+                        onChange: (updater) => updateStandardServiceDraft(sKey, updater)
+                      })}
+                    </section>
+                  );
+                }
+
+                // Parcel Card with Motorcycle & Sedan sub-tabs
+                if (meta.key === 'parcel') {
+                  const pDraft = ratesDraft.parcel[parcelSubTab];
+                  const pDefaults = DEFAULT_SCHEMA2_SERVICES.parcel[parcelSubTab];
+
+                  return (
+                    <section
+                      key="parcel"
+                      id="rate-card-parcel"
+                      className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-gray-100 dark:border-zinc-800">
+                        <div className="flex items-center gap-3">
+                          <div className="p-2.5 rounded-xl bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400">
+                            <Icon className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <h3 className="text-sm sm:text-base font-extrabold text-gray-900 dark:text-white">
+                              {meta.label}
+                            </h3>
+                            <p className="text-xs text-gray-500 dark:text-zinc-400">
+                              {meta.subtitle}
+                            </p>
+                          </div>
+                        </div>
+
+                        <span className="text-[11px] font-mono text-gray-400 self-start sm:self-center">
+                          services.parcel.{parcelSubTab}
+                        </span>
+                      </div>
+
+                      {/* Parcel Vehicle Sub-Tabs */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1.5 rounded-xl bg-gray-100 dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700">
+                        <button
+                          type="button"
+                          onClick={() => setParcelSubTab('motorcycle')}
+                          className={`py-2 px-3 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center gap-2 ${
+                            parcelSubTab === 'motorcycle'
+                              ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-xs border border-amber-300 dark:border-amber-700'
+                              : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <Bike className="w-4 h-4 text-amber-500 shrink-0" />
+                          <span>Motorcycle</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setParcelSubTab('sedan')}
+                          className={`py-2 px-3 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center gap-2 ${
+                            parcelSubTab === 'sedan'
+                              ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-xs border border-amber-300 dark:border-amber-700'
+                              : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <Car className="w-4 h-4 text-blue-500 shrink-0" />
+                          <span>Sedan (4 and 8 wheel cars)</span>
+                        </button>
+                      </div>
+
+                      {renderServiceFormSections({
+                        svcKey: 'parcel',
+                        draft: pDraft,
+                        defaults: pDefaults,
+                        pickupTitle: meta.pickupTitle,
+                        serviceFeeWho: meta.serviceFeeWho,
+                        serviceFeePercentHint: meta.serviceFeePercentHint,
+                        supportsFreeDelivery: false,
+                        extraDeliveryField: (
+                          <RateNumberField
+                            label="Max weight (kg)"
+                            value={pDraft.maxWeightKg}
+                            defaultValue={pDefaults.maxWeightKg}
+                            defaultText={`${pDefaults.maxWeightKg} kg`}
+                            unitSuffix="kg"
+                            onChange={(val) =>
+                              updateParcelDraft(parcelSubTab, (prev) => ({
+                                ...prev,
+                                maxWeightKg: val
+                              }))
+                            }
+                          />
+                        ),
+                        onChange: (updater) =>
+                          updateParcelDraft(parcelSubTab, (prev) => ({
+                            ...prev,
+                            ...updater(prev)
+                          }))
+                      })}
+                    </section>
+                  );
+                }
+
+                // Taxi Card with 4 vehicle sub-tabs + "Active in this city" switch
+                const tDraft = ratesDraft.taxi[taxiSubTab];
+                const tDefaults = DEFAULT_SCHEMA2_SERVICES.taxi[taxiSubTab];
+
+                return (
+                  <section
+                    key="taxi"
+                    id="rate-card-taxi"
+                    className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-gray-100 dark:border-zinc-800">
+                      <div className="flex items-center gap-3">
+                        <div className="p-2.5 rounded-xl bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400">
+                          <Icon className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h3 className="text-sm sm:text-base font-extrabold text-gray-900 dark:text-white">
+                            {meta.label}
+                          </h3>
+                          <p className="text-xs text-gray-500 dark:text-zinc-400">
+                            {meta.subtitle}
+                          </p>
+                        </div>
+                      </div>
+
+                      <span className="text-[11px] font-mono text-gray-400 self-start sm:self-center">
+                        services.taxi.{taxiSubTab}
+                      </span>
+                    </div>
+
+                    {/* Taxi Vehicle Sub-Tabs */}
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 p-1.5 rounded-xl bg-gray-100 dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700">
+                      {VEHICLE_TYPES.map((vt) => {
+                        const isSelected = taxiSubTab === vt.id;
+                        const isActive = ratesDraft.taxi[vt.id].active !== false;
+                        return (
+                          <button
+                            key={vt.id}
+                            type="button"
+                            onClick={() => setTaxiSubTab(vt.id)}
+                            className={`py-2 px-3 rounded-lg text-xs font-extrabold transition-all flex items-center justify-between gap-2 ${
+                              isSelected
+                                ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-xs border border-amber-300 dark:border-amber-700'
+                                : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-white'
+                            }`}
+                          >
+                            <span className="truncate">{vt.name}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-black shrink-0 ${
+                                isActive
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                  : 'bg-gray-200 text-gray-600 dark:bg-zinc-700 dark:text-zinc-300'
+                              }`}
+                            >
+                              {isActive ? 'ON' : 'OFF'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Active in this city toggle */}
+                    <div className="p-3.5 rounded-xl bg-gray-50 dark:bg-zinc-950/60 border border-gray-200 dark:border-zinc-800 flex items-center justify-between gap-3">
+                      <div>
+                        <span className="text-xs font-extrabold text-gray-900 dark:text-white block">
+                          Active in this city ({VEHICLE_TYPES.find((v) => v.id === taxiSubTab)?.name})
+                        </span>
+                        <span className="text-[11px] text-gray-500 dark:text-zinc-400">
+                          Allow customers in {activeCityName} to book this Taxi vehicle type.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={tDraft.active !== false}
+                        onClick={() =>
+                          updateTaxiDraft(taxiSubTab, (prev) => ({
+                            ...prev,
+                            active: !(prev.active !== false)
+                          }))
+                        }
+                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                          tDraft.active !== false ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-zinc-700'
+                        }`}
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition ${
+                            tDraft.active !== false ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {renderServiceFormSections({
+                      svcKey: 'taxi',
+                      draft: tDraft,
+                      defaults: tDefaults,
+                      pickupTitle: meta.pickupTitle,
+                      serviceFeeWho: meta.serviceFeeWho,
+                      serviceFeePercentHint: meta.serviceFeePercentHint,
+                      supportsFreeDelivery: false,
+                      extraDeliveryField: (
+                        <RateNumberField
+                          label="Per extra stop fee"
+                          value={tDraft.extraStopFee}
+                          defaultValue={tDefaults.extraStopFee}
+                          defaultText={`₱${tDefaults.extraStopFee}`}
+                          unitPrefix="₱"
+                          onChange={(val) =>
+                            updateTaxiDraft(taxiSubTab, (prev) => ({
+                              ...prev,
+                              extraStopFee: val
+                            }))
+                          }
+                        />
+                      ),
+                      onChange: (updater) =>
+                        updateTaxiDraft(taxiSubTab, (prev) => ({
+                          ...prev,
+                          ...updater(prev)
+                        }))
+                    })}
+                  </section>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: COMMISSION (settings/commission) */}
+      {activeTab === 'commission' && (
+        <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-6 shadow-xs space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-gray-100 dark:border-zinc-800">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base sm:text-lg font-extrabold text-gray-900 dark:text-white">
+                  Commission Fee Rules
+                </h2>
+                {!commissionDocExists && !loadingCommission && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                    Using defaults (not yet saved)
+                  </span>
+                )}
+                {commissionDirty && (
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-300">
+                    <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                    Unsaved changes
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-gray-500 dark:text-zinc-400">
+                Platform-wide rider batch commission rates and default merchant commission rate saved in{' '}
+                <code className="font-mono text-amber-600">settings/commission</code>.
+              </p>
             </div>
 
-            <p className="text-xs text-gray-500 dark:text-zinc-400">
-              Simulate taxi ride fares across vehicles, extra stops, and time of day:
-            </p>
+            <button
+              type="button"
+              onClick={() => setConfirmSaveCommissionOpen(true)}
+              disabled={savingCommission || loadingCommission}
+              className="delivio-btn-yellow px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-xs self-start sm:self-auto"
+            >
+              {savingCommission ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Save className="w-4 h-4" />
+              )}
+              <span>Save Commission</span>
+            </button>
+          </div>
 
-            <div className="space-y-3.5 text-xs">
+          {loadingCommission ? (
+            <div className="py-10 flex items-center justify-center gap-2 text-xs text-gray-500">
+              <Loader2 className="w-5 h-5 animate-spin text-amber-500" />
+              <span>Loading settings/commission...</span>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {/* Rider commission fee */}
+              <div className="p-4 sm:p-5 rounded-2xl bg-gray-50/80 dark:bg-zinc-950/60 border border-gray-200 dark:border-zinc-800 space-y-4">
+                <div>
+                  <h3 className="text-sm font-extrabold text-gray-900 dark:text-white flex items-center gap-2">
+                    <Wallet className="w-4 h-4 text-amber-500" />
+                    <span>Rider commission fee</span>
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-zinc-400 mt-0.5">
+                    Applied to <strong className="text-gray-800 dark:text-zinc-200">(delivery fee + pick up fee)</strong> based on the booking number inside the rider&apos;s batch.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="p-3.5 rounded-xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800">
+                    <label className="block text-xs font-bold text-gray-700 dark:text-zinc-300 mb-1">
+                      Single booking or first booking (%)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.5"
+                      value={commissionForm.rider.single}
+                      onChange={(e) =>
+                        setCommissionForm((prev) => ({
+                          ...prev,
+                          rider: { ...prev.rider, single: Math.max(0, Number(e.target.value)) }
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm font-extrabold text-gray-900 dark:text-white"
+                    />
+                    <span className="text-[10px] text-gray-400 mt-1 block">
+                      Default: 10% (`rider.single`)
+                    </span>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800">
+                    <label className="block text-xs font-bold text-gray-700 dark:text-zinc-300 mb-1">
+                      2nd booking in a batch (%)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.5"
+                      value={commissionForm.rider.second}
+                      onChange={(e) =>
+                        setCommissionForm((prev) => ({
+                          ...prev,
+                          rider: { ...prev.rider, second: Math.max(0, Number(e.target.value)) }
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm font-extrabold text-gray-900 dark:text-white"
+                    />
+                    <span className="text-[10px] text-gray-400 mt-1 block">
+                      Default: 20% (`rider.second`)
+                    </span>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800">
+                    <label className="block text-xs font-bold text-gray-700 dark:text-zinc-300 mb-1">
+                      3rd booking or later (%)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.5"
+                      value={commissionForm.rider.thirdPlus}
+                      onChange={(e) =>
+                        setCommissionForm((prev) => ({
+                          ...prev,
+                          rider: { ...prev.rider, thirdPlus: Math.max(0, Number(e.target.value)) }
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm font-extrabold text-gray-900 dark:text-white"
+                    />
+                    <span className="text-[10px] text-gray-400 mt-1 block">
+                      Default: 30% (`rider.thirdPlus`)
+                    </span>
+                  </div>
+                </div>
+
+                {/* Worked Example */}
+                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-200 space-y-1">
+                  <div className="font-extrabold">Worked example:</div>
+                  <div>
+                    Delivery fee ₱60 + pick up ₱10 = ₱70; 2nd booking 20% = ₱14 commission, rider gets ₱56.
+                  </div>
+                  {commissionForm.rider.second !== 20 && (
+                    <div className="text-[11px] text-amber-800 dark:text-amber-300">
+                      With your current 2nd booking rate ({commissionForm.rider.second}%): ₱70 ×{' '}
+                      {commissionForm.rider.second}% = ₱
+                      {((70 * commissionForm.rider.second) / 100).toFixed(2)} commission, rider gets ₱
+                      {(70 - (70 * commissionForm.rider.second) / 100).toFixed(2)}.
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Merchant commission fee */}
+              <div className="p-4 sm:p-5 rounded-2xl bg-gray-50/80 dark:bg-zinc-950/60 border border-gray-200 dark:border-zinc-800 space-y-3">
+                <div>
+                  <h3 className="text-sm font-extrabold text-gray-900 dark:text-white flex items-center gap-2">
+                    <Store className="w-4 h-4 text-amber-500" />
+                    <span>Merchant commission fee</span>
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-zinc-400 mt-0.5">
+                    Default rate used by every shop without its own custom rate. Applied to items subtotal after merchant-funded vouchers.
+                  </p>
+                </div>
+
+                <div className="max-w-xs p-3.5 rounded-xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800">
+                  <label className="block text-xs font-bold text-gray-700 dark:text-zinc-300 mb-1">
+                    Default merchant rate (%)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    value={commissionForm.merchantDefault}
+                    onChange={(e) =>
+                      setCommissionForm((prev) => ({
+                        ...prev,
+                        merchantDefault: Math.max(0, Number(e.target.value))
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm font-extrabold text-amber-600 dark:text-amber-400"
+                  />
+                  <span className="text-[10px] text-gray-400 mt-1 block">
+                    Default: 15% (`merchantDefault`)
+                  </span>
+                </div>
+              </div>
+
+              {/* Short note explaining Service fee vs Commission fee vs Instant */}
+              <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-900/50 text-xs text-blue-950 dark:text-blue-200 space-y-1.5">
+                <div className="font-extrabold">How fees &amp; commissions work together</div>
+                <ul className="list-disc pl-4 space-y-1 text-[11px] text-blue-900/90 dark:text-blue-300/90">
+                  <li>
+                    <strong>Service fee (customer):</strong> Charged to the customer on Food, Mart, Pabili, Parcel, and Taxi orders.
+                  </li>
+                  <li>
+                    <strong>Commission fee (merchant and rider):</strong> Merchant commission applies to the shop&apos;s items subtotal after merchant-funded vouchers; rider commission applies to (delivery fee + pick up fee) by batch booking number.
+                  </li>
+                  <li>
+                    <strong>Delivio Instant:</strong> Instant merchants pay both the delivery fee and the service fee directly (no service fee charged to the customer).
+                  </li>
+                </ul>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: SIMULATOR */}
+      {activeTab === 'simulator' && (
+        <div className="space-y-5">
+          {/* Simulator Inputs Card */}
+          <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-gray-100 dark:border-zinc-800">
               <div>
-                <label className="block uppercase font-semibold text-gray-500 mb-1">
+                <h2 className="text-base sm:text-lg font-extrabold text-gray-900 dark:text-white flex items-center gap-2">
+                  <Calculator className="w-5 h-5 text-amber-500" />
+                  <span>Pricing &amp; Margin Simulator</span>
+                </h2>
+                <p className="text-xs text-gray-500 dark:text-zinc-400">
+                  Test Schema 2 delivery, pick up, service fees, VAT, commissions, and platform margin across every service.
+                </p>
+              </div>
+              {!simCityIsSchema2 && (
+                <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 self-start sm:self-center">
+                  Previewing with migrated/default values (city not yet Schema 2)
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
+              {/* City */}
+              <div>
+                <label className="block font-bold text-gray-600 dark:text-zinc-400 uppercase text-[10px] mb-1">
                   City
                 </label>
                 <select
-                  value={activeCityId}
-                  onChange={(e) => setActiveCityId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-gray-900 dark:text-white"
+                  value={simCityId}
+                  onChange={(e) => setSimCityId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-bold text-gray-900 dark:text-white"
                 >
                   {cities.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -2722,123 +2163,692 @@ export const DeliveryRates: React.FC = () => {
                 </select>
               </div>
 
+              {/* Service */}
               <div>
-                <label className="block uppercase font-semibold text-gray-500 mb-1">
-                  Vehicle Type
+                <label className="block font-bold text-gray-600 dark:text-zinc-400 uppercase text-[10px] mb-1">
+                  Service
                 </label>
                 <select
-                  value={calcTaxiVehicle}
-                  onChange={(e) => setCalcTaxiVehicle(e.target.value as VehicleType)}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-gray-900 dark:text-white"
+                  value={simService}
+                  onChange={(e) => setSimService(e.target.value as Schema2ServiceKey)}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-bold text-gray-900 dark:text-white"
                 >
-                  {VEHICLE_TYPES.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.name} ({v.defaultSeats} seats)
+                  {SERVICE_META.map((s) => (
+                    <option key={s.key} value={s.key}>
+                      {s.label}
                     </option>
                   ))}
                 </select>
               </div>
 
+              {/* Vehicle (Parcel or Taxi) */}
+              {simService === 'parcel' && (
+                <div>
+                  <label className="block font-bold text-gray-600 dark:text-zinc-400 uppercase text-[10px] mb-1">
+                    Parcel Vehicle
+                  </label>
+                  <select
+                    value={simParcelVehicle}
+                    onChange={(e) => setSimParcelVehicle(e.target.value as ParcelSubVehicle)}
+                    className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-bold text-gray-900 dark:text-white"
+                  >
+                    <option value="motorcycle">Motorcycle</option>
+                    <option value="sedan">Sedan (4 &amp; 8 wheel)</option>
+                  </select>
+                </div>
+              )}
+
+              {simService === 'taxi' && (
+                <div>
+                  <label className="block font-bold text-gray-600 dark:text-zinc-400 uppercase text-[10px] mb-1">
+                    Taxi Vehicle
+                  </label>
+                  <select
+                    value={simTaxiVehicle}
+                    onChange={(e) => setSimTaxiVehicle(e.target.value as VehicleType)}
+                    className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-bold text-gray-900 dark:text-white"
+                  >
+                    {VEHICLE_TYPES.map((vt) => (
+                      <option key={vt.id} value={vt.id}>
+                        {vt.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Booking number in batch */}
               <div>
-                <label className="block uppercase font-semibold text-gray-500 mb-1">
-                  Estimated Distance ({calcTaxiDistance} km)
+                <label className="block font-bold text-gray-600 dark:text-zinc-400 uppercase text-[10px] mb-1">
+                  Booking # in Batch
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([
+                    { id: 1, label: '1st' },
+                    { id: 2, label: '2nd' },
+                    { id: 3, label: '3rd+' }
+                  ] as const).map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => setSimBookingNumber(b.id)}
+                      className={`py-2 rounded-xl text-xs font-extrabold border transition-colors ${
+                        simBookingNumber === b.id
+                          ? 'bg-amber-400 text-black border-amber-400'
+                          : 'bg-gray-50 dark:bg-zinc-800 border-gray-200 dark:border-zinc-700 text-gray-700 dark:text-zinc-300'
+                      }`}
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Trip distance */}
+              <div>
+                <label className="block font-bold text-gray-600 dark:text-zinc-400 uppercase text-[10px] mb-1">
+                  Trip Distance (pickup to drop-off, km)
                 </label>
                 <input
-                  type="range"
-                  min="1"
-                  max="50"
+                  type="number"
+                  min="0"
                   step="0.5"
-                  value={calcTaxiDistance}
-                  onChange={(e) => setCalcTaxiDistance(Number(e.target.value))}
-                  className="w-full accent-amber-500"
+                  value={simTripKm}
+                  onChange={(e) => setSimTripKm(Math.max(0, Number(e.target.value)))}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-bold text-gray-900 dark:text-white"
                 />
               </div>
 
+              {/* Pick up distance */}
               <div>
-                <label className="block uppercase font-semibold text-gray-500 mb-1">
-                  Extra Stops Along Route: {calcExtraStops}
+                <label className="block font-bold text-gray-600 dark:text-zinc-400 uppercase text-[10px] mb-1">
+                  Pick Up Distance (rider to pickup, km)
                 </label>
-                <div className="flex gap-2">
-                  {[0, 1, 2, 3, 4].map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      onClick={() => setCalcExtraStops(n)}
-                      className={`flex-1 py-1.5 rounded-lg text-xs font-bold border ${
-                        calcExtraStops === n
-                          ? 'bg-amber-400 text-black border-amber-400'
-                          : 'bg-gray-100 dark:bg-zinc-800 border-gray-200 dark:border-zinc-700 text-gray-700 dark:text-zinc-300'
-                      }`}
-                    >
-                      {n === 0 ? 'None' : `+${n}`}
-                    </button>
-                  ))}
-                </div>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.2"
+                  value={simPickupKm}
+                  onChange={(e) => setSimPickupKm(Math.max(0, Number(e.target.value)))}
+                  className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-bold text-gray-900 dark:text-white"
+                />
               </div>
 
-              <div>
-                <label className="block uppercase font-semibold text-gray-500 mb-1">
-                  Time of Day
-                </label>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {[
-                    { id: 'day', label: 'Day Regular' },
-                    { id: 'peak', label: 'Peak Rush (+20%)' },
-                    { id: 'night', label: 'Late Night (+₱30)' }
-                  ].map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setCalcTaxiTimeOfDay(t.id as any)}
-                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-colors ${
-                        calcTaxiTimeOfDay === t.id
-                          ? 'bg-amber-400 text-black border-amber-400'
-                          : 'bg-gray-50 dark:bg-zinc-850 border-gray-200 dark:border-zinc-700 text-gray-700 dark:text-zinc-300'
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
+              {/* Cart subtotal (Food, Mart, Pabili) */}
+              {(simService === 'food' || simService === 'convenience' || simService === 'pabili') && (
+                <div>
+                  <label className="block font-bold text-gray-600 dark:text-zinc-400 uppercase text-[10px] mb-1">
+                    Cart Subtotal (₱)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="10"
+                    value={simItemsSubtotal}
+                    onChange={(e) => setSimItemsSubtotal(Math.max(0, Number(e.target.value)))}
+                    className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-bold text-gray-900 dark:text-white"
+                  />
                 </div>
+              )}
+
+              {/* Merchant voucher (Food, Mart) */}
+              {(simService === 'food' || simService === 'convenience') && (
+                <div>
+                  <label className="block font-bold text-gray-600 dark:text-zinc-400 uppercase text-[10px] mb-1">
+                    Merchant Voucher (₱)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="5"
+                    value={simMerchantVoucher}
+                    onChange={(e) => setSimMerchantVoucher(Math.max(0, Number(e.target.value)))}
+                    className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-bold text-gray-900 dark:text-white"
+                  />
+                </div>
+              )}
+
+              {/* Tip */}
+              {simService !== 'instant' && (
+                <div>
+                  <label className="block font-bold text-gray-600 dark:text-zinc-400 uppercase text-[10px] mb-1">
+                    Rider Tip (₱)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="5"
+                    value={simTip}
+                    onChange={(e) => setSimTip(Math.max(0, Number(e.target.value)))}
+                    className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-bold text-gray-900 dark:text-white"
+                  />
+                </div>
+              )}
+
+              {/* Extra stops (Taxi) */}
+              {simService === 'taxi' && (
+                <div>
+                  <label className="block font-bold text-gray-600 dark:text-zinc-400 uppercase text-[10px] mb-1">
+                    Extra Stops
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="10"
+                    step="1"
+                    value={simExtraStops}
+                    onChange={(e) => setSimExtraStops(Math.max(0, Number(e.target.value)))}
+                    className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-bold text-gray-900 dark:text-white"
+                  />
+                </div>
+              )}
+
+              {/* Delivery option (Food & Mart) */}
+              {(simService === 'food' || simService === 'convenience') && (
+                <div>
+                  <label className="block font-bold text-gray-600 dark:text-zinc-400 uppercase text-[10px] mb-1">
+                    Delivery Option
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(['priority', 'standard', 'saver'] as DeliveryOptionType[]).map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => setSimDeliveryOption(opt)}
+                        className={`py-2 rounded-xl text-xs font-extrabold capitalize border transition-colors ${
+                          simDeliveryOption === opt
+                            ? 'bg-amber-400 text-black border-amber-400'
+                            : 'bg-gray-50 dark:bg-zinc-800 border-gray-200 dark:border-zinc-700 text-gray-700 dark:text-zinc-300'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Peak & Night toggles */}
+              <div className="flex items-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSimIsPeak((v) => !v)}
+                  className={`flex-1 py-2 px-3 rounded-xl text-xs font-extrabold border transition-colors ${
+                    simIsPeak
+                      ? 'bg-amber-400 text-black border-amber-400'
+                      : 'bg-gray-50 dark:bg-zinc-800 border-gray-200 dark:border-zinc-700 text-gray-700 dark:text-zinc-300'
+                  }`}
+                >
+                  Peak {simIsPeak ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSimIsNight((v) => !v)}
+                  className={`flex-1 py-2 px-3 rounded-xl text-xs font-extrabold border transition-colors ${
+                    simIsNight
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-gray-50 dark:bg-zinc-800 border-gray-200 dark:border-zinc-700 text-gray-700 dark:text-zinc-300'
+                  }`}
+                >
+                  Night {simIsNight ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Negative platform margin warning */}
+          {simulation.platformKeeps < 0 && (
+            <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border-2 border-red-400 dark:border-red-700 flex items-start gap-3 text-xs text-red-900 dark:text-red-200">
+              <ShieldAlert className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-black text-sm text-red-700 dark:text-red-300">
+                  Negative Platform Margin Warning (-₱{Math.abs(simulation.platformKeeps).toFixed(2)})
+                </div>
+                <p className="mt-0.5">
+                  The platform pick up fee (₱{simulation.pickupFee.toFixed(2)}) and/or free-delivery subsidy (₱
+                  {simulation.freeDeliverySubsidy.toFixed(2)}) exceed service fee + commissions collected on this scenario.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* 4 Output Columns */}
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+            {/* Column 1: Customer pays */}
+            <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-4 shadow-xs flex flex-col justify-between space-y-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-zinc-800">
+                  <h3 className="font-extrabold text-sm text-gray-900 dark:text-white">
+                    Customer pays
+                  </h3>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">
+                    {simService === 'instant' ? 'Merchant-paid' : 'Checkout'}
+                  </span>
+                </div>
+
+                {simService === 'instant' ? (
+                  <p className="text-xs text-gray-500 dark:text-zinc-400">
+                    For Delivio Instant, delivery fee and service fee are billed to the merchant.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex justify-between text-gray-600 dark:text-zinc-400">
+                      <span>Items{simulation.merchantVoucherDeducted > 0 ? ' (after voucher)' : ''}</span>
+                      <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                        ₱{simulation.customerItems.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-gray-600 dark:text-zinc-400">
+                      <span>
+                        Delivery fee
+                        {simulation.freeDeliveryApplied && (
+                          <span className="ml-1 text-[10px] font-bold text-emerald-600">(Free)</span>
+                        )}
+                      </span>
+                      <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                        ₱{simulation.customerDeliveryFee.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-gray-600 dark:text-zinc-400">
+                      <span>Service fee</span>
+                      <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                        ₱{simulation.customerServiceFee.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-gray-600 dark:text-zinc-400">
+                      <span>Tip</span>
+                      <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                        ₱{simTip.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-gray-600 dark:text-zinc-400">
+                      <span>
+                        VAT ({vatConfig.enabled ? `${vatConfig.percent}% ${vatConfig.base}` : 'Off'})
+                      </span>
+                      <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                        {vatConfig.enabled
+                          ? simulation.vatIncludedInPrice
+                            ? `₱${simulation.vatAmount.toFixed(2)} (incl.)`
+                            : `₱${simulation.vatAmount.toFixed(2)}`
+                          : '₱0.00'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-3 border-t border-gray-200 dark:border-zinc-800 flex items-baseline justify-between">
+                <span className="text-xs font-extrabold text-gray-700 dark:text-zinc-300">
+                  Total Paid
+                </span>
+                <span className="text-lg font-black text-blue-600 dark:text-blue-400 tabular-nums">
+                  ₱{simulation.customerTotal.toFixed(2)}
+                </span>
               </div>
             </div>
 
-            {/* Calculated Breakdown Card */}
-            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 space-y-2 text-xs">
-              <div className="flex justify-between text-amber-900 dark:text-amber-300">
-                <span>Ride Fare:</span>
-                <span>₱{calculatedTaxiFare.rideFare.toFixed(2)}</span>
-              </div>
-              {calculatedTaxiFare.stopFee > 0 && (
-                <div className="flex justify-between text-amber-900 dark:text-amber-300">
-                  <span>Extra Stop Fee ({calcExtraStops}):</span>
-                  <span>+₱{calculatedTaxiFare.stopFee.toFixed(2)}</span>
-                </div>
-              )}
-              <div className="flex justify-between text-amber-900 dark:text-amber-300">
-                <span>
-                  Platform Service Fee{' '}
-                  <span className="text-[10px] text-amber-700 dark:text-amber-400 block sm:inline">
-                    ({calculatedTaxiFare.feeBreakdownNote})
+            {/* Column 2: Merchant gets / Merchant pays */}
+            <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-4 shadow-xs flex flex-col justify-between space-y-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-zinc-800">
+                  <h3 className="font-extrabold text-sm text-gray-900 dark:text-white">
+                    {simService === 'instant' ? 'Merchant pays' : 'Merchant gets'}
+                  </h3>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                    {simService === 'instant'
+                      ? 'Instant Dispatch'
+                      : simService === 'food' || simService === 'convenience'
+                      ? `${simulation.merchantCommissionRate}% Comm.`
+                      : 'No Merchant'}
                   </span>
-                </span>
-                <span className="font-bold">₱{calculatedTaxiFare.serviceFee.toFixed(2)}</span>
-              </div>
-              <div className="pt-2 border-t border-amber-200 dark:border-amber-900 flex justify-between font-black text-sm text-gray-900 dark:text-white">
-                <span>Total Customer Fare:</span>
-                <span className="text-amber-600 font-extrabold">₱{calculatedTaxiFare.total.toFixed(2)}</span>
+                </div>
+
+                {simService === 'instant' ? (
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex justify-between text-gray-600 dark:text-zinc-400">
+                      <span>Delivery fee</span>
+                      <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                        ₱{simulation.computedDeliveryFee.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-gray-600 dark:text-zinc-400">
+                      <span>Service fee</span>
+                      <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                        ₱{simulation.serviceFeeAmount.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                ) : simService === 'food' || simService === 'convenience' ? (
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex justify-between text-gray-600 dark:text-zinc-400">
+                      <span>Items subtotal</span>
+                      <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                        ₱{simulation.merchantItemsGross.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-red-600 dark:text-red-400">
+                      <span>Merchant voucher</span>
+                      <span className="font-semibold tabular-nums">
+                        -₱{simulation.merchantVoucherDeducted.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-red-600 dark:text-red-400">
+                      <span>Commission ({simulation.merchantCommissionRate}%)</span>
+                      <span className="font-semibold tabular-nums">
+                        -₱{simulation.merchantCommissionAmount.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-gray-500 dark:text-zinc-400">
+                    No partnered merchant payout for {SERVICE_META.find((m) => m.key === simService)?.label}.
+                  </p>
+                )}
               </div>
 
-              <div className="pt-2 border-t border-amber-200 dark:border-amber-900 space-y-1">
-                <div className="flex justify-between font-bold text-emerald-600 text-xs">
-                  <span>Driver Net Payout:</span>
-                  <span>₱{calculatedTaxiFare.driverNet.toFixed(2)}</span>
+              <div className="pt-3 border-t border-gray-200 dark:border-zinc-800 flex items-baseline justify-between">
+                <span className="text-xs font-extrabold text-gray-700 dark:text-zinc-300">
+                  {simService === 'instant' ? 'Merchant Pays' : 'Merchant Net'}
+                </span>
+                <span
+                  className={`text-lg font-black tabular-nums ${
+                    simService === 'instant'
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  ₱{(simService === 'instant' ? simulation.merchantPaysTotal : simulation.merchantNet).toFixed(2)}
+                </span>
+              </div>
+            </div>
+
+            {/* Column 3: Rider gets */}
+            <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-4 shadow-xs flex flex-col justify-between space-y-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-zinc-800">
+                  <h3 className="font-extrabold text-sm text-gray-900 dark:text-white">
+                    Rider gets
+                  </h3>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                    Booking #{simBookingNumber} ({simulation.riderCommissionRate}%)
+                  </span>
                 </div>
-                <div className="flex justify-between text-[11px] text-gray-500 dark:text-zinc-400">
-                  <span>Platform Margin ({calculatedTaxiFare.commissionPercent}% + fee):</span>
-                  <span>₱{calculatedTaxiFare.platformMargin.toFixed(2)}</span>
+
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex justify-between text-gray-600 dark:text-zinc-400">
+                    <span>Delivery fee</span>
+                    <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                      ₱{simulation.computedDeliveryFee.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-gray-600 dark:text-zinc-400">
+                    <span>
+                      Pick up fee{simBookingNumber > 1 ? ' (2nd+ booking = ₱0)' : ''}
+                    </span>
+                    <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                      ₱{simulation.pickupFee.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-red-600 dark:text-red-400">
+                    <span>Rider commission ({simulation.riderCommissionRate}%)</span>
+                    <span className="font-semibold tabular-nums">
+                      -₱{simulation.riderCommissionAmount.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
+                    <span>Tip (100% to rider)</span>
+                    <span className="font-semibold tabular-nums">
+                      +₱{(simService === 'instant' ? 0 : simTip).toFixed(2)}
+                    </span>
+                  </div>
                 </div>
               </div>
+
+              <div className="pt-3 border-t border-gray-200 dark:border-zinc-800 flex items-baseline justify-between">
+                <span className="text-xs font-extrabold text-gray-700 dark:text-zinc-300">
+                  Rider Net
+                </span>
+                <span className="text-lg font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                  ₱{simulation.riderTotalWithTip.toFixed(2)}
+                </span>
+              </div>
+            </div>
+
+            {/* Column 4: Platform keeps */}
+            <div
+              className={`rounded-2xl p-4 shadow-xs flex flex-col justify-between space-y-4 border ${
+                simulation.platformKeeps < 0
+                  ? 'bg-red-50/70 dark:bg-red-950/30 border-red-300 dark:border-red-800'
+                  : 'bg-white dark:bg-zinc-900 border-gray-200 dark:border-zinc-800'
+              }`}
+            >
+              <div className="space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-zinc-800">
+                  <h3 className="font-extrabold text-sm text-gray-900 dark:text-white">
+                    Platform keeps
+                  </h3>
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                      simulation.platformKeeps < 0
+                        ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
+                        : 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
+                    }`}
+                  >
+                    {simulation.platformKeeps < 0 ? 'Negative Margin' : 'Net Margin'}
+                  </span>
+                </div>
+
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex justify-between text-gray-600 dark:text-zinc-400">
+                    <span>Service fee</span>
+                    <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                      +₱{simulation.serviceFeeAmount.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-gray-600 dark:text-zinc-400">
+                    <span>Merchant commission</span>
+                    <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                      +₱{simulation.merchantCommissionAmount.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-gray-600 dark:text-zinc-400">
+                    <span>Rider commission</span>
+                    <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                      +₱{simulation.riderCommissionAmount.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-red-600 dark:text-red-400">
+                    <span>Minus pick up fee</span>
+                    <span className="font-semibold tabular-nums">
+                      -₱{simulation.pickupFee.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-red-600 dark:text-red-400">
+                    <span>Minus free-delivery subsidy</span>
+                    <span className="font-semibold tabular-nums">
+                      -₱{simulation.freeDeliverySubsidy.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-gray-200 dark:border-zinc-800 flex items-baseline justify-between">
+                <span className="text-xs font-extrabold text-gray-700 dark:text-zinc-300">
+                  Platform Net
+                </span>
+                <span
+                  className={`text-lg font-black tabular-nums ${
+                    simulation.platformKeeps < 0
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-purple-600 dark:text-purple-400'
+                  }`}
+                >
+                  {simulation.platformKeeps < 0 ? '-' : ''}₱{Math.abs(simulation.platformKeeps).toFixed(2)}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MIGRATE OLD RATES MODAL (Before & After Table + Confirm) */}
+      {migrationOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-4xl max-h-[90vh] flex flex-col bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl shadow-2xl overflow-hidden">
+            <div className="p-5 border-b border-gray-200 dark:border-zinc-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-extrabold text-base sm:text-lg text-gray-900 dark:text-white flex items-center gap-2">
+                  <RefreshCw className="w-5 h-5 text-amber-500" />
+                  <span>Migrate Old Rates to Schema 2</span>
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-zinc-400 mt-0.5">
+                  Reads legacy customer delivery, parcel, taxi, and pickup fees into <code className="font-mono text-amber-600">deliveryRates/{'{cityId}'}.services</code> (schema: 2), ignores old rider pay fields, and keeps legacy fields untouched.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 flex-1">
+              {loadingMigrationPreview ? (
+                <div className="py-12 flex items-center justify-center gap-2 text-xs text-gray-500">
+                  <Loader2 className="w-5 h-5 animate-spin text-amber-500" />
+                  <span>Scanning existing city rate documents...</span>
+                </div>
+              ) : (
+                <>
+                  {/* Commission status note */}
+                  <div
+                    className={`p-3 rounded-xl border text-xs flex items-center gap-2.5 ${
+                      commissionWillInit
+                        ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                        : 'bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>
+                      {commissionWillInit
+                        ? 'settings/commission does not exist yet — migration will initialize defaults (rider: 10% / 20% / 30%, merchantDefault: 15%).'
+                        : 'settings/commission already exists (will be kept as-is).'}
+                    </span>
+                  </div>
+
+                  {/* City selection list */}
+                  <div className="space-y-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-gray-500 block">
+                      Select cities to migrate &amp; click a city to inspect Before / After
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {migrationPlans.map((plan) => (
+                        <div
+                          key={plan.cityId}
+                          className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs cursor-pointer transition-colors ${
+                            migrationPreviewCityId === plan.cityId
+                              ? 'border-amber-400 bg-amber-50/70 dark:bg-amber-950/30'
+                              : 'border-gray-200 dark:border-zinc-800 bg-gray-50 dark:bg-zinc-950'
+                          }`}
+                          onClick={() => setMigrationPreviewCityId(plan.cityId)}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={plan.selected}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) =>
+                              setMigrationPlans((prev) =>
+                                prev.map((p) =>
+                                  p.cityId === plan.cityId ? { ...p, selected: e.target.checked } : p
+                                )
+                              )
+                            }
+                            className="w-4 h-4 accent-amber-500 rounded"
+                          />
+                          <span className="font-bold text-gray-900 dark:text-white">
+                            {plan.cityName}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              plan.alreadySchema2
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                            }`}
+                          >
+                            {plan.alreadySchema2 ? `Schema 2 (v${plan.currentVersion})` : 'Legacy'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Before and After table for selected preview city */}
+                  {(() => {
+                    const previewPlan = migrationPlans.find(
+                      (p) => p.cityId === migrationPreviewCityId
+                    );
+                    if (!previewPlan) return null;
+                    return (
+                      <div className="border border-gray-200 dark:border-zinc-800 rounded-xl overflow-hidden">
+                        <div className="px-4 py-2.5 bg-gray-50 dark:bg-zinc-850 border-b border-gray-200 dark:border-zinc-800 text-xs font-extrabold text-gray-800 dark:text-zinc-200 flex items-center justify-between">
+                          <span>Before &amp; After Preview: {previewPlan.cityName}</span>
+                          <span className="text-[11px] font-normal text-gray-500">
+                            Next version: v{(previewPlan.currentVersion || 0) + 1}
+                          </span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-gray-50/80 dark:bg-zinc-900 uppercase text-[10px] font-bold text-gray-500 border-b border-gray-200 dark:border-zinc-800">
+                              <tr>
+                                <th className="px-3.5 py-2.5">Service / Vehicle</th>
+                                <th className="px-3.5 py-2.5">Before (Old customer rates)</th>
+                                <th className="px-3.5 py-2.5">After (Schema 2)</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
+                              {previewPlan.rows.map((row) => (
+                                <tr key={row.serviceLabel}>
+                                  <td className="px-3.5 py-2.5 font-bold text-gray-900 dark:text-white whitespace-nowrap">
+                                    {row.serviceLabel}
+                                  </td>
+                                  <td className="px-3.5 py-2.5 text-gray-600 dark:text-zinc-400">
+                                    {row.beforeSummary}
+                                  </td>
+                                  <td className="px-3.5 py-2.5 text-emerald-700 dark:text-emerald-300 font-semibold">
+                                    <span className="inline-flex items-center gap-1">
+                                      <ArrowRight className="w-3 h-3 shrink-0" />
+                                      <span>{row.afterSummary}</span>
+                                    </span>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </>
+              )}
+            </div>
+
+            <div className="p-4 border-t border-gray-200 dark:border-zinc-800 flex items-center justify-end gap-2 bg-gray-50/70 dark:bg-zinc-950/60">
+              <button
+                type="button"
+                disabled={runningMigration}
+                onClick={() => setMigrationOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-gray-600 dark:text-zinc-300 hover:bg-gray-200 dark:hover:bg-zinc-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={loadingMigrationPreview || runningMigration}
+                onClick={handleConfirmMigration}
+                className="delivio-btn-yellow px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5"
+              >
+                {runningMigration ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4" />
+                )}
+                <span>Confirm &amp; Migrate Selected</span>
+              </button>
             </div>
           </div>
         </div>
@@ -2847,13 +2857,13 @@ export const DeliveryRates: React.FC = () => {
       {/* Add / Edit City Modal */}
       {cityModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="w-full max-w-xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-6 shadow-2xl">
+          <div className="w-full max-w-xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
             <h3 className="font-bold text-lg text-gray-900 dark:text-white mb-4">
               {editingCity ? `Edit Coverage City: ${editingCity.name}` : 'Add New Operational City'}
             </h3>
 
             <form onSubmit={handleSaveCity} className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
                     City Name
@@ -2912,7 +2922,7 @@ export const DeliveryRates: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setCityModalOpen(false)}
-                  className="px-4 py-2 text-xs font-bold text-gray-600 hover:bg-gray-100 rounded-xl"
+                  className="px-4 py-2 text-xs font-bold text-gray-600 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded-xl"
                 >
                   Cancel
                 </button>
@@ -2922,7 +2932,7 @@ export const DeliveryRates: React.FC = () => {
                   className="delivio-btn-yellow px-5 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5"
                 >
                   {savingCity && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  Save City Configuration
+                  <span>Save City Configuration</span>
                 </button>
               </div>
             </form>
@@ -2930,31 +2940,53 @@ export const DeliveryRates: React.FC = () => {
         </div>
       )}
 
-      {/* Confirmation Modal to Save Rates */}
-      {confirmSaveRatesModal && (
+      {/* Confirmation Modal: Save Delivery Rates */}
+      {confirmSaveRatesOpen && (
         <ConfirmationModal
-          isOpen={confirmSaveRatesModal}
-          onClose={() => setConfirmSaveRatesModal(false)}
-          onConfirm={handleSaveRates}
-          title={
-            isSavingSedanNow && !sedanConfigured
-              ? 'Save & Enable Parcel Sedan Fares'
-              : 'Confirm Rate Schedule Updates'
-          }
-          message={
-            isSavingSedanNow && !sedanConfigured
-              ? `Save Parcel Sedan fares (4 and 8 wheel cars) for ${cities.find((c) => c.id === activeCityId)?.name}? This will write deliveryRates/${activeCityId}.parcel.sedan and enable Sedan parcel bookings in the customer app.`
-              : `Are you sure you want to save the new rate schedule for ${cities.find((c) => c.id === activeCityId)?.name}?${
-                  !sedanConfigured
-                    ? ' (Note: Parcel Sedan fares remain unset until saved from the Parcel > Sedan sub-tab.)'
-                    : ''
-                } This takes effect immediately on all new customer orders in this city.`
-          }
-          confirmLabel={
-            isSavingSedanNow && !sedanConfigured ? 'Save Sedan Fares' : 'Save & Apply Rates'
-          }
+          isOpen={confirmSaveRatesOpen}
+          onClose={() => setConfirmSaveRatesOpen(false)}
+          onConfirm={handleSaveDeliveryRates}
+          title={`Save Schema 2 Rates for ${activeCityName}?`}
+          message={`This writes deliveryRates/${activeCityId} with schema: 2 and version ${(ratesVersion || 0) + 1}.${
+            emptyFieldsCount > 0
+              ? ` ${emptyFieldsCount} empty field(s) will be saved with their shown default values.`
+              : ''
+          } An audit log entry will be recorded.`}
+          confirmLabel={savingRates ? 'Saving...' : 'Save Delivery Rates'}
           reasonRequired={false}
           isDestructive={false}
+        />
+      )}
+
+      {/* Confirmation Modal: Save Commission */}
+      {confirmSaveCommissionOpen && (
+        <ConfirmationModal
+          isOpen={confirmSaveCommissionOpen}
+          onClose={() => setConfirmSaveCommissionOpen(false)}
+          onConfirm={handleSaveCommission}
+          title="Save Commission Settings?"
+          message={`Update settings/commission to Rider (1st: ${commissionForm.rider.single}%, 2nd: ${commissionForm.rider.second}%, 3rd+: ${commissionForm.rider.thirdPlus}%) and Merchant default (${commissionForm.merchantDefault}%)?`}
+          confirmLabel={savingCommission ? 'Saving...' : 'Save Commission'}
+          reasonRequired={false}
+          isDestructive={false}
+        />
+      )}
+
+      {/* Confirmation Modal: Unsaved changes guard */}
+      {pendingNavAction && (
+        <ConfirmationModal
+          isOpen={Boolean(pendingNavAction)}
+          onClose={() => setPendingNavAction(null)}
+          onConfirm={() => {
+            const action = pendingNavAction.run;
+            setPendingNavAction(null);
+            action();
+          }}
+          title="Discard unsaved changes?"
+          message={`${pendingNavAction.label} Your unsaved changes on the current tab will be lost.`}
+          confirmLabel="Discard & Continue"
+          reasonRequired={false}
+          isDestructive={true}
         />
       )}
     </div>

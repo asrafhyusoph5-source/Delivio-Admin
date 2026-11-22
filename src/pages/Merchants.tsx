@@ -129,6 +129,7 @@ import { formatShopDisplayName, getChainOptions, type ChainOption } from '../uti
 import { findMatchingCity, isExistingCityId } from '../utils/cityUtils';
 import { formatGeocoderAddress, reverseGeocodePin } from '../utils/geocoder';
 import { parsePosOrderDoc, isCountingPosSale, runWithConcurrency } from '../utils/posUtils';
+import { DEFAULT_COMMISSION_SETTINGS } from '../constants';
 
 export const DEFAULT_WEEKLY_HOURS: MerchantWeeklyHours = {
   monday: { open: '08:00', close: '22:00', isOpen: true, closed: false },
@@ -948,7 +949,11 @@ export const Merchants: React.FC = () => {
   const [logoUrl, setLogoUrl] = useState('');
   const [editCityId, setEditCityId] = useState('');
   const [fixingCity, setFixingCity] = useState(false);
-  const [commissionRate, setCommissionRate] = useState<number>(15);
+  const [defaultMerchantCommission, setDefaultMerchantCommission] = useState<number>(
+    DEFAULT_COMMISSION_SETTINGS.merchantDefault
+  );
+  const [useDefaultCommission, setUseDefaultCommission] = useState<boolean>(true);
+  const [commissionRateInput, setCommissionRateInput] = useState<string>('');
   const [mainCategories, setMainCategories] = useState<MainCategoriesDoc>(() =>
     getDefaultMainCategoriesDoc()
   );
@@ -1093,7 +1098,7 @@ export const Merchants: React.FC = () => {
           lng: Number(dt.lng) || 0,
           logoUrl: dt.logoUrl,
           description: dt.description || '',
-          commissionRate: dt.commissionRate ?? 15,
+          commissionRate: typeof dt.commissionRate === 'number' ? dt.commissionRate : null,
           ratingSum: Number(dt.ratingSum) || 0,
           ratingCount: Number(dt.ratingCount) || 0,
           walletBalance: Number(dt.walletBalance || 0),
@@ -1219,8 +1224,25 @@ export const Merchants: React.FC = () => {
       },
       (err) => console.warn('Could not subscribe to mainCategories:', err)
     );
+    const unsubCommission = onSnapshot(
+      doc(db, 'settings', 'commission'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() || {};
+          if (typeof data.merchantDefault === 'number' && Number.isFinite(data.merchantDefault)) {
+            setDefaultMerchantCommission(data.merchantDefault);
+          } else {
+            setDefaultMerchantCommission(DEFAULT_COMMISSION_SETTINGS.merchantDefault);
+          }
+        } else {
+          setDefaultMerchantCommission(DEFAULT_COMMISSION_SETTINGS.merchantDefault);
+        }
+      },
+      (err) => console.warn('Could not subscribe to settings/commission:', err)
+    );
     return () => {
       unsubMainCategories();
+      unsubCommission();
     };
   }, []);
 
@@ -1235,7 +1257,9 @@ export const Merchants: React.FC = () => {
     setDescription(selectedMerchant.description || '');
     setLogoUrl(selectedMerchant.logoUrl || '');
     setEditCityId(selectedMerchant.cityId || '');
-    setCommissionRate(selectedMerchant.commissionRate ?? 15);
+    const hasCustomComm = typeof selectedMerchant.commissionRate === 'number' && Number.isFinite(selectedMerchant.commissionRate);
+    setUseDefaultCommission(!hasCustomComm);
+    setCommissionRateInput(hasCustomComm ? String(selectedMerchant.commissionRate) : '');
     setLocLat(selectedMerchant.lat || 9.7392);
     setLocLng(selectedMerchant.lng || 118.7353);
     setLocAddress(selectedMerchant.address || '');
@@ -2658,6 +2682,19 @@ export const Merchants: React.FC = () => {
         new Set(selectedCuisineTags.filter((tag) => activeTagNames.has(tag)))
       );
 
+      const trimmedComm = commissionRateInput.trim();
+      const isUsingDefault = useDefaultCommission || trimmedComm === '';
+      let parsedComm: number | null = null;
+      if (!isUsingDefault) {
+        const num = Number(trimmedComm);
+        if (!Number.isFinite(num) || num < 0 || num > 100) {
+          showError('Commission fee (%) must be a number between 0 and 100.');
+          setSavingDetails(false);
+          return;
+        }
+        parsedComm = num;
+      }
+
       const updates: Record<string, any> = {
         name: shopName.trim(),
         ownerName: ownerName.trim(),
@@ -2667,7 +2704,7 @@ export const Merchants: React.FC = () => {
         description: description.trim(),
         logoUrl: logoUrl.trim(),
         cuisineTags: cleanedCuisineTags,
-        commissionRate: Number(commissionRate) || 15,
+        commissionRate: isUsingDefault ? deleteField() : parsedComm,
         updatedAt: nowTs()
       };
 
@@ -2675,7 +2712,7 @@ export const Merchants: React.FC = () => {
 
       // Track edit history
       const old = selectedMerchant;
-      for (const key of ['name', 'ownerName', 'phone', 'email', 'cityId', 'commissionRate'] as const) {
+      for (const key of ['name', 'ownerName', 'phone', 'email', 'cityId'] as const) {
         if ((old[key] as any) !== (updates[key] as any)) {
           await logEditHistory({
             entityType: 'merchant',
@@ -2687,6 +2724,18 @@ export const Merchants: React.FC = () => {
             editedByName: adminProfile?.name || 'Administrator'
           });
         }
+      }
+      const oldCommVal = typeof old.commissionRate === 'number' ? old.commissionRate : null;
+      if (oldCommVal !== parsedComm) {
+        await logEditHistory({
+          entityType: 'merchant',
+          entityId: selectedMerchant.id,
+          field: 'commissionRate',
+          oldValue: oldCommVal ?? `Default (${defaultMerchantCommission}%)`,
+          newValue: parsedComm ?? `Default (${defaultMerchantCommission}%)`,
+          editedBy: adminProfile?.uid || 'admin',
+          editedByName: adminProfile?.name || 'Administrator'
+        });
       }
       if (JSON.stringify(old.cuisineTags || []) !== JSON.stringify(cleanedCuisineTags)) {
         await logEditHistory({
@@ -2706,10 +2755,16 @@ export const Merchants: React.FC = () => {
         action: 'EDIT_MERCHANT_DETAILS',
         entityType: 'merchant',
         entityId: selectedMerchant.id,
-        details: `Updated details for store ${shopName}`
+        details: `Updated details for store ${shopName} (commission: ${parsedComm === null ? `default ${defaultMerchantCommission}%` : `${parsedComm}%`})`
       });
 
-      const localUpdates = { ...updates, updatedAt: Timestamp.now() };
+      const localUpdates = {
+        ...updates,
+        commissionRate: parsedComm,
+        updatedAt: Timestamp.now()
+      };
+      setUseDefaultCommission(parsedComm === null);
+      setCommissionRateInput(parsedComm === null ? '' : String(parsedComm));
       showSuccess('Merchant details saved.');
       setSelectedMerchant((prev) => (prev ? { ...prev, ...localUpdates } : null));
       setMerchants((prev) =>
@@ -4124,12 +4179,12 @@ export const Merchants: React.FC = () => {
         grossSubtotal += Number(o.fees?.subtotal || 0);
       }
     });
-    const commRate = selectedMerchant?.commissionRate ?? 15;
+    const commRate = selectedMerchant?.commissionRate ?? defaultMerchantCommission;
     const commission = (grossSubtotal * commRate) / 100;
     const netEarnings = grossSubtotal - commission;
 
     return { grossSubtotal, commission, netEarnings };
-  }, [merchantOrders, selectedMerchant]);
+  }, [merchantOrders, selectedMerchant, defaultMerchantCommission]);
 
   const availableCategoriesForFilter = useMemo(() => {
     const foodNames = mainCategories.food.filter((c) => c.active !== false).map((c) => c.name);
@@ -4295,7 +4350,7 @@ export const Merchants: React.FC = () => {
         Status: m.status,
         EffectiveStatus: eff.isOpen ? 'Open' : 'Closed',
         EffectiveReason: eff.reason,
-        CommissionRate: m.commissionRate,
+        CommissionRate: m.commissionRate ?? defaultMerchantCommission,
         CreatedAt: m.createdAt?.toDate ? m.createdAt.toDate().toISOString() : m.createdAt || 'N/A'
       };
     });
@@ -4661,7 +4716,7 @@ export const Merchants: React.FC = () => {
                             </td>
                             <td className="px-4 py-3.5 font-bold text-amber-600">
                               {(() => {
-                                const rates = Array.from(new Set(row.outlets.map((o) => o.commissionRate ?? 15)));
+                                const rates = Array.from(new Set(row.outlets.map((o) => o.commissionRate ?? defaultMerchantCommission)));
                                 return rates.length === 1 ? `${rates[0]}%` : `${Math.min(...rates)}–${Math.max(...rates)}%`;
                               })()}
                             </td>
@@ -4807,7 +4862,10 @@ export const Merchants: React.FC = () => {
                                   )}
                                 </td>
                                 <td className="px-4 py-3 font-bold text-amber-600">
-                                  {m.commissionRate || 15}%
+                                  <span>{m.commissionRate ?? defaultMerchantCommission}%</span>
+                                  {m.commissionRate == null && (
+                                    <span className="ml-1 text-[10px] font-medium text-gray-400">(default)</span>
+                                  )}
                                 </td>
                                 <td className="px-4 py-3 text-right">
                                   <div className="flex items-center justify-end gap-1.5">
@@ -4991,7 +5049,10 @@ export const Merchants: React.FC = () => {
                           )}
                         </td>
                         <td className="px-4 py-3 font-bold text-amber-600">
-                          {m.commissionRate || 15}%
+                          <span>{m.commissionRate ?? defaultMerchantCommission}%</span>
+                          {m.commissionRate == null && (
+                            <span className="ml-1 text-[10px] font-medium text-gray-400">(default)</span>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="flex items-center justify-end gap-1.5">
@@ -5328,17 +5389,52 @@ export const Merchants: React.FC = () => {
                     </div>
 
                     <div>
-                      <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400 mb-1">
-                        Platform Commission Rate (%)
-                      </label>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block text-xs font-semibold uppercase text-gray-600 dark:text-zinc-400">
+                          Commission fee (%)
+                        </label>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={useDefaultCommission}
+                          onClick={() => {
+                            const next = !useDefaultCommission;
+                            setUseDefaultCommission(next);
+                            if (next) {
+                              setCommissionRateInput('');
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 text-[11px] font-bold text-gray-700 dark:text-zinc-300 cursor-pointer"
+                        >
+                          <span
+                            className={`w-8 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                              useDefaultCommission ? 'bg-amber-500 justify-end' : 'bg-gray-300 dark:bg-zinc-700 justify-start'
+                            }`}
+                          >
+                            <span className="w-3 h-3 rounded-full bg-white shadow-xs" />
+                          </span>
+                          <span>Use default ({defaultMerchantCommission}%)</span>
+                        </button>
+                      </div>
                       <input
                         type="number"
                         min="0"
                         max="100"
-                        value={commissionRate}
-                        onChange={(e) => setCommissionRate(Number(e.target.value))}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-gray-900 dark:text-white font-bold text-amber-600"
+                        step="0.1"
+                        disabled={useDefaultCommission}
+                        value={useDefaultCommission ? '' : commissionRateInput}
+                        onChange={(e) => {
+                          setCommissionRateInput(e.target.value);
+                          if (useDefaultCommission) setUseDefaultCommission(false);
+                        }}
+                        placeholder={`Using platform default: ${defaultMerchantCommission}%`}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-amber-600 font-bold disabled:bg-gray-100 dark:disabled:bg-zinc-900 disabled:text-gray-400"
                       />
+                      <span className="text-[10px] text-gray-400 mt-1 block">
+                        {useDefaultCommission || commissionRateInput.trim() === ''
+                          ? `Blank or switch on uses settings/commission.merchantDefault (${defaultMerchantCommission}%).`
+                          : `Custom commission override: ${commissionRateInput}%`}
+                      </span>
                     </div>
                   </div>
 
@@ -7586,7 +7682,7 @@ export const Merchants: React.FC = () => {
 
                     displayOrders.forEach((o) => {
                       const outletObj = (o.merchantId && outletMap.get(o.merchantId)) || selectedMerchant;
-                      const rate = outletObj.commissionRate ?? 15;
+                      const rate = outletObj.commissionRate ?? defaultMerchantCommission;
                       const sub = Number(o.fees?.subtotal || 0);
                       const isDelivered = o.status === 'Delivered';
 
@@ -7632,7 +7728,11 @@ export const Merchants: React.FC = () => {
                           </div>
                           <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200">
                             <span className="text-[10px] uppercase font-bold text-amber-800 dark:text-amber-300">
-                              {useChain ? 'Combined Comm.' : `Platform Comm. (${selectedMerchant.commissionRate}%)`}
+                              {useChain
+                                ? 'Combined Comm.'
+                                : `Platform Comm. (${selectedMerchant.commissionRate ?? defaultMerchantCommission}%${
+                                    selectedMerchant.commissionRate == null ? ' default' : ''
+                                  })`}
                             </span>
                             <div className="text-base font-black text-amber-600 mt-1">
                               ₱{(useChain ? scopeComm : financials.commission).toFixed(2)}

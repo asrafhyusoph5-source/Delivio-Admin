@@ -156,6 +156,8 @@ export interface Order {
     total?: number;
     [key: string]: any;
   };
+  pricing?: OrderPricingSnapshot | null;
+  riderQuote?: RiderQuoteSnapshot | null;
   customerId: string;
   customerName: string;
   customerPhone?: string;
@@ -258,6 +260,35 @@ export interface Order {
   deliveredAt?: any;
 }
 
+export interface OrderPricingSnapshot {
+  schema: number;
+  ratesVersion?: number;
+  serviceKey?: string;
+  vehicle?: string | null;
+  deliveryFee?: number;
+  serviceFee?: number;
+  tip?: number;
+  vat?: number;
+  itemsSubtotal?: number;
+  total?: number;
+  payer?: 'customer' | 'merchant' | string;
+  merchantCommissionRate?: number;
+  [key: string]: any;
+}
+
+export interface RiderQuoteSnapshot {
+  pickupKm?: number;
+  pickupFee?: number;
+  deliveryFee?: number;
+  batchIndex?: number;
+  commissionRate?: number;
+  commissionAmount?: number;
+  gross?: number;
+  net?: number;
+  calculatedAt?: any;
+  [key: string]: any;
+}
+
 export interface WalletTransaction {
   id?: string;
   customerId?: string;
@@ -331,7 +362,7 @@ export interface Merchant {
   lng: number;
   logoUrl?: string;
   description?: string;
-  commissionRate: number; // e.g. 15 for 15%
+  commissionRate?: number | null; // e.g. 15 for 15%; null/undefined uses settings/commission.merchantDefault
   ratingSum?: number;
   ratingCount?: number;
   totalOrders?: number;
@@ -644,25 +675,108 @@ export interface ParcelRatesByVehicle {
   sedan?: ParcelVehicleRates;
 }
 
+export interface DeliveryFeeRatesV2 {
+  baseFare: number;
+  includedKm: number;
+  perKm: number;
+  minFee: number;
+  maxFee: number;
+}
+
+export interface PickupFeeRatesV2 {
+  baseFee: number;
+  freeKm: number;
+  perKm: number;
+  maxFee: number;
+}
+
+export interface ServiceFeeConfigV2 {
+  mode: ServiceFeeType;
+  value: number;
+}
+
+export interface PeakConfigV2 {
+  enabled: boolean;
+  multiplier: number;
+}
+
+export interface NightConfigV2 {
+  enabled: boolean;
+  surcharge: number;
+}
+
+export interface FreeDeliveryConfigV2 {
+  enabled: boolean;
+  minSubtotal: number;
+}
+
+export interface ServiceRatesV2 {
+  delivery: DeliveryFeeRatesV2;
+  pickup: PickupFeeRatesV2;
+  serviceFee: ServiceFeeConfigV2;
+  peak: PeakConfigV2;
+  night: NightConfigV2;
+  freeDelivery?: FreeDeliveryConfigV2;
+}
+
+export interface ParcelVehicleRatesV2 extends ServiceRatesV2 {
+  maxWeightKg: number;
+}
+
+export interface TaxiVehicleRatesV2 extends ServiceRatesV2 {
+  extraStopFee: number;
+  active: boolean;
+}
+
+export interface DeliveryRatesV2Services {
+  food: ServiceRatesV2;
+  convenience: ServiceRatesV2;
+  pabili: ServiceRatesV2;
+  instant: ServiceRatesV2;
+  parcel: {
+    motorcycle: ParcelVehicleRatesV2;
+    sedan: ParcelVehicleRatesV2;
+  };
+  taxi: {
+    motorcycle: TaxiVehicleRatesV2;
+    tricycle: TaxiVehicleRatesV2;
+    car4: TaxiVehicleRatesV2;
+    car8: TaxiVehicleRatesV2;
+  };
+}
+
+export interface DeliveryRatesDocV2 {
+  id?: string;
+  schema: 2;
+  version: number;
+  updatedAt?: any;
+  services: DeliveryRatesV2Services;
+  [key: string]: any;
+}
+
+export interface CommissionSettings {
+  rider: {
+    single: number;
+    second: number;
+    thirdPlus: number;
+  };
+  merchantDefault: number;
+  updatedAt?: any;
+}
+
 export interface DeliveryRatesConfig {
   id: string; // cityId
-  food: ServiceRates;
-  convenience: ServiceRates;
-  parcel: ParcelRatesByVehicle;
-  pabili: ServiceRates;
-  request_rider: ServiceRates;
-  services?: {
-    food?: ServiceRates;
-    convenience?: ServiceRates;
-    parcel?: ParcelRatesByVehicle;
-    pabili?: ServiceRates;
-    request_rider?: ServiceRates;
-    [key: string]: any;
-  };
+  schema?: number;
+  version?: number;
+  food?: ServiceRates;
+  convenience?: ServiceRates;
+  parcel?: ParcelRatesByVehicle;
+  pabili?: ServiceRates;
+  request_rider?: ServiceRates;
+  services?: any;
   rideRates?: Record<string, TaxiVehicleFareConfig>;
-  riderPay?: RiderPayConfig;
-  riderCommissionPercent: number;
-  surcharges: {
+  riderCommissionPercent?: number;
+  surcharges?: {
     peak: {
       enabled: boolean;
       multiplier: number;
@@ -673,29 +787,6 @@ export interface DeliveryRatesConfig {
     };
   };
   updatedAt?: any;
-}
-
-export interface RiderPayFareTier {
-  minFare: number;
-  includedKm: number;
-  perKmExtra: number;
-}
-
-export interface RiderPayPickupTier {
-  minFare: number;
-  freeKm: number;
-  perKmExtra: number;
-}
-
-export interface RiderPayConfig {
-  single: RiderPayFareTier;
-  parcelSedan?: RiderPayFareTier;
-  double: {
-    first: RiderPayFareTier;
-    second: RiderPayFareTier;
-    third: RiderPayFareTier;
-  };
-  pickup: RiderPayPickupTier;
 }
 
 export interface ApplicationDocument {
@@ -862,11 +953,13 @@ export interface EditHistoryEntry {
   at: any;
 }
 
+export type PlatformVatBase = 'serviceFee' | 'fees' | 'total';
+
 export interface PlatformVatConfig {
   enabled: boolean;
   percent: number;
   mode: 'added' | 'included';
-  base: 'total' | 'fees';
+  base: PlatformVatBase;
 }
 
 export interface PlatformSettings {
@@ -1009,6 +1102,8 @@ export interface DispatchSettings {
   priorityHeadStartSeconds?: number; // default 10
   priorityMaxBatch?: number; // default 4
   martBatching?: boolean; // default false
+  batchDirectionToleranceDeg?: number; // default 45
+  batchMaxDetourPercent?: number; // default 40
   updatedAt?: any;
   updatedBy?: string;
 }

@@ -1,4 +1,4 @@
-import { OrderServiceType, DispatchSettings, RiderPayConfig, ReceiptDesignConfig, CheckoutSettings } from '../types';
+import { OrderServiceType, DispatchSettings, ReceiptDesignConfig, CheckoutSettings, CommissionSettings } from '../types';
 
 export type VehicleType = 'motorcycle' | 'tricycle' | 'car4' | 'car8';
 
@@ -234,42 +234,18 @@ export const DEFAULT_DISPATCH_SETTINGS: DispatchSettings = {
   poolMaxDropoffGapKm: 3,
   priorityHeadStartSeconds: 10,
   priorityMaxBatch: 4,
-  martBatching: false
+  martBatching: false,
+  batchDirectionToleranceDeg: 45,
+  batchMaxDetourPercent: 40
 };
 
-export const DEFAULT_RIDER_PAY: RiderPayConfig = {
-  single: {
-    minFare: 35,
-    includedKm: 2,
-    perKmExtra: 8
+export const DEFAULT_COMMISSION_SETTINGS: CommissionSettings = {
+  rider: {
+    single: 10,
+    second: 20,
+    thirdPlus: 30
   },
-  parcelSedan: {
-    minFare: 35,
-    includedKm: 2,
-    perKmExtra: 8
-  },
-  double: {
-    first: {
-      minFare: 35,
-      includedKm: 2,
-      perKmExtra: 8
-    },
-    second: {
-      minFare: 25,
-      includedKm: 2,
-      perKmExtra: 6
-    },
-    third: {
-      minFare: 20,
-      includedKm: 2,
-      perKmExtra: 5
-    }
-  },
-  pickup: {
-    minFare: 10,
-    freeKm: 1,
-    perKmExtra: 6
-  }
+  merchantDefault: 15
 };
 
 export const DEFAULT_RECEIPT_CONFIG: ReceiptDesignConfig = {

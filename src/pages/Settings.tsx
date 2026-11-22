@@ -29,6 +29,7 @@ import type {
   PlatformSettings,
   OrderServiceType,
   PlatformVatConfig,
+  PlatformVatBase,
   DispatchSettings,
   DeliveryOptionType,
   CheckoutSettings,
@@ -42,8 +43,10 @@ import {
   DEFAULT_TAXI_RATES,
   DEFAULT_DISPATCH_SETTINGS,
   DEFAULT_CHECKOUT_SETTINGS,
+  DEFAULT_COMMISSION_SETTINGS,
   type VehicleType
 } from '../constants';
+import { DEFAULT_SCHEMA2_SERVICES } from '../utils/pricingV2';
 import { cleanupExpiredChats } from '../utils/chatCleanup';
 import { CheckoutMustTryTab } from '../components/settings/CheckoutMustTryTab';
 import { StaffTab } from '../components/settings/StaffTab';
@@ -90,7 +93,8 @@ import {
   Wrench,
   Tag,
   ExternalLink,
-  Link2
+  Link2,
+  Lock
 } from 'lucide-react';
 import { ConfirmationModal } from '../components/common/ConfirmationModal';
 
@@ -199,11 +203,11 @@ export const Settings: React.FC = () => {
     car8: true
   });
 
-  // Taxes & Fees (VAT & Timezone) state
+  // Taxes (VAT & Timezone) state
   const [vatEnabled, setVatEnabled] = useState(false);
   const [vatPercent, setVatPercent] = useState<number>(12);
   const [vatMode, setVatMode] = useState<'added' | 'included'>('added');
-  const [vatBase, setVatBase] = useState<'total' | 'fees'>('total');
+  const [vatBase, setVatBase] = useState<PlatformVatBase>('serviceFee');
   const [timezone, setTimezone] = useState('Asia/Manila');
   const [sampleItems, setSampleItems] = useState<number>(350);
   const [sampleDelivery, setSampleDelivery] = useState<number>(49);
@@ -449,7 +453,12 @@ export const Settings: React.FC = () => {
             setVatEnabled(Boolean(dt.vat.enabled));
             setVatPercent(dt.vat.percent ?? 12);
             setVatMode(dt.vat.mode || 'added');
-            setVatBase(dt.vat.base || 'total');
+            const rawBase = dt.vat.base;
+            setVatBase(
+              rawBase === 'total' || rawBase === 'fees' || rawBase === 'serviceFee'
+                ? rawBase
+                : 'serviceFee'
+            );
           }
 
           // Platform timezone
@@ -505,6 +514,8 @@ export const Settings: React.FC = () => {
               waveSeconds: Number(dt.waveSeconds ?? 8),
               poolMaxPickupGapKm: Number(dt.poolMaxPickupGapKm ?? 1.5),
               poolMaxDropoffGapKm: Number(dt.poolMaxDropoffGapKm ?? 3),
+              batchDirectionToleranceDeg: Number(dt.batchDirectionToleranceDeg ?? 45),
+              batchMaxDetourPercent: Number(dt.batchMaxDetourPercent ?? 40),
               priorityHeadStartSeconds: Number(dt.priorityHeadStartSeconds ?? 10),
               priorityMaxBatch: Math.max(1, Number(dt.priorityMaxBatch ?? 4)),
               martBatching: Boolean(dt.martBatching)
@@ -631,6 +642,8 @@ export const Settings: React.FC = () => {
         waveSeconds: Math.max(1, Number(dispatchSettings.waveSeconds) || 8),
         poolMaxPickupGapKm: Math.max(0.1, Number(dispatchSettings.poolMaxPickupGapKm) || 1.5),
         poolMaxDropoffGapKm: Math.max(0.1, Number(dispatchSettings.poolMaxDropoffGapKm) || 3),
+        batchDirectionToleranceDeg: Math.min(180, Math.max(0, Number(dispatchSettings.batchDirectionToleranceDeg ?? 45))),
+        batchMaxDetourPercent: Math.max(0, Number(dispatchSettings.batchMaxDetourPercent ?? 40)),
         priorityHeadStartSeconds: Math.max(0, Number(dispatchSettings.priorityHeadStartSeconds ?? 10)),
         priorityMaxBatch: Math.max(1, Number(dispatchSettings.priorityMaxBatch ?? 4)),
         martBatching: Boolean(dispatchSettings.martBatching),
@@ -663,7 +676,7 @@ export const Settings: React.FC = () => {
         action: 'UPDATE_DISPATCH_SETTINGS',
         entityType: 'settings',
         entityId: 'dispatch',
-        details: `Updated dispatch settings. Default: ${payload.defaultOption}, Radius: ${payload.searchRadiusKm}km, Wave: ${payload.waveSeconds}s, Scheduled Release Lead: ${leadMinutes}m, Priority Head Start: ${payload.priorityHeadStartSeconds}s, Priority Max Batch: ${payload.priorityMaxBatch}, Mart Batching: ${payload.martBatching ? 'ON' : 'OFF'}`
+        details: `Updated dispatch settings. Default: ${payload.defaultOption}, Radius: ${payload.searchRadiusKm}km, Wave: ${payload.waveSeconds}s, Direction Tolerance: ${payload.batchDirectionToleranceDeg}°, Max Detour: ${payload.batchMaxDetourPercent}%, Scheduled Release Lead: ${leadMinutes}m, Priority Head Start: ${payload.priorityHeadStartSeconds}s, Priority Max Batch: ${payload.priorityMaxBatch}, Mart Batching: ${payload.martBatching ? 'ON' : 'OFF'}`
       });
 
       showSuccess('Dispatch settings and scheduled orders release rules saved successfully.');
@@ -1359,7 +1372,7 @@ export const Settings: React.FC = () => {
     }
   };
 
-  // Save Taxes & Fees (VAT and Timezone) to Firestore
+  // Save Taxes (VAT and Timezone) to Firestore
   const handleSaveTaxesAndFees = async () => {
     try {
       setSavingTaxesAndFees(true);
@@ -1389,7 +1402,7 @@ export const Settings: React.FC = () => {
         action: 'UPDATE_TAXES_AND_FEES',
         entityType: 'settings',
         entityId: 'platform',
-        details: `Saved Taxes & Fees: VAT ${vatEnabled ? 'Enabled' : 'Disabled'} (${vatPercent}%, mode: ${vatMode}, base: ${vatBase}), Timezone: ${cleanTimezone}`
+        details: `Saved Taxes: VAT ${vatEnabled ? 'Enabled' : 'Disabled'} (${vatPercent}%, mode: ${vatMode}, base: ${vatBase}), Timezone: ${cleanTimezone}`
       });
 
       showSuccess('Taxes, VAT rules & platform timezone updated successfully.');
@@ -1648,49 +1661,34 @@ export const Settings: React.FC = () => {
         summary.push('cities collection is already populated (skipped)');
       }
 
-      // 2. Check deliveryRates
+      // 2. Check deliveryRates (Schema 2)
       const ratesSnap = await getDocs(collection(db, 'deliveryRates'));
       if (ratesSnap.empty) {
         const ppRateRef = doc(db, 'deliveryRates', 'puerto-princesa');
-        const defaultServiceRates = {
-          baseFare: 45,
-          includedKm: 2,
-          perKm: 12,
-          minFee: 45,
-          maxFee: 350,
-          serviceFee: 10
-        };
         await setDoc(ppRateRef, {
           id: 'puerto-princesa',
-          food: { ...defaultServiceRates },
-          convenience: { ...defaultServiceRates },
-          parcel: {
-            motorcycle: {
-              ...defaultServiceRates,
-              baseFare: 40,
-              perKm: 10,
-              serviceFeeType: 'flat',
-              driverShare: 80,
-              maxWeightKg: 20,
-              peakEnabled: false,
-              peakMultiplier: 1.2,
-              nightEnabled: false,
-              nightFlat: 25
-            }
-          },
-          pabili: { ...defaultServiceRates, baseFare: 60, serviceFee: 20 },
-          request_rider: { ...defaultServiceRates, baseFare: 50 },
-          rideRates: DEFAULT_TAXI_RATES,
-          riderCommissionPercent: 80,
-          surcharges: {
-            peak: { enabled: false, multiplier: 1.2 },
-            night: { enabled: false, flat: 25 }
-          },
+          schema: 2,
+          version: 1,
+          services: DEFAULT_SCHEMA2_SERVICES,
+          updatedAt: nowTs(),
           createdAt: nowTs()
         });
-        summary.push('Created deliveryRates/puerto-princesa with delivery & taxi rates');
+        summary.push('Created deliveryRates/puerto-princesa (Schema 2 rates)');
       } else {
         summary.push('deliveryRates collection is already populated (skipped)');
+      }
+
+      // 2b. Check settings/commission
+      const commRef = doc(db, 'settings', 'commission');
+      const commSnap = await getDoc(commRef);
+      if (!commSnap.exists()) {
+        await setDoc(commRef, {
+          ...DEFAULT_COMMISSION_SETTINGS,
+          updatedAt: nowTs()
+        });
+        summary.push('Created settings/commission with rider & merchant defaults');
+      } else {
+        summary.push('settings/commission already exists (skipped)');
       }
 
       // 3. Check tierConfig
@@ -1780,7 +1778,7 @@ export const Settings: React.FC = () => {
           { id: 'general' as const, label: 'General', icon: SettingsIcon },
           { id: 'checkout' as const, label: 'Checkout (Must Try!)', icon: Sparkles },
           { id: 'dispatch' as const, label: 'Dispatch', icon: Compass },
-          { id: 'taxes' as const, label: 'Taxes & Fees', icon: Percent },
+          { id: 'taxes' as const, label: 'Taxes', icon: Percent },
           { id: 'services' as const, label: 'Service Switches', icon: Layers },
           { id: 'staff' as const, label: 'Staff & Roles', icon: Users },
           { id: 'tools' as const, label: 'Maintenance', icon: Database },
@@ -1944,7 +1942,8 @@ export const Settings: React.FC = () => {
 
           <ul className="text-xs text-gray-600 dark:text-zinc-300 space-y-1.5 list-disc pl-4 font-mono">
             <li>cities/puerto-princesa</li>
-            <li>deliveryRates/puerto-princesa (with rideRates)</li>
+            <li>deliveryRates/puerto-princesa (Schema 2 rates)</li>
+            <li>settings/commission</li>
             <li>tierConfig (bronze, silver, gold, platinum)</li>
             <li>settings/platform</li>
           </ul>
@@ -2155,7 +2154,7 @@ export const Settings: React.FC = () => {
       </div>
       )}
 
-      {/* TAXES & FEES TAB */}
+      {/* TAXES TAB */}
       {settingsTab === 'taxes' && (
       <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-3xl p-6 shadow-xs space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-gray-100 dark:border-zinc-800">
@@ -2165,10 +2164,10 @@ export const Settings: React.FC = () => {
             </div>
             <div>
               <h3 className="font-extrabold text-base text-gray-900 dark:text-white">
-                Taxes & Fees (VAT & Platform Timezone)
+                Taxes (VAT & Platform Timezone)
               </h3>
               <p className="text-xs text-gray-500 dark:text-zinc-400">
-                Configure VAT rules, taxation base, customer checkout computation mode, and platform operating timezone. Saved in <code className="font-mono text-amber-600">settings/platform.vat</code> and <code className="font-mono text-amber-600">settings/platform.timezone</code>.
+                Configure VAT rules, taxable base, customer checkout computation mode, and platform operating timezone. Saved in <code className="font-mono text-amber-600">settings/platform.vat</code> and <code className="font-mono text-amber-600">settings/platform.timezone</code>.
               </p>
             </div>
           </div>
@@ -2180,7 +2179,7 @@ export const Settings: React.FC = () => {
             className="delivio-btn-yellow px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 self-start sm:self-auto shadow-xs"
           >
             {savingTaxesAndFees ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            Save Taxes & Fees
+            Save Taxes
           </button>
         </div>
 
@@ -2301,28 +2300,28 @@ export const Settings: React.FC = () => {
               </div>
             </div>
 
-            {/* VAT Base: Total vs Fees */}
+            {/* VAT Base: Service fee only vs Delivery fee + service fee vs Entire order */}
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-zinc-300 mb-2">
                 VAT Taxable Base (<code className="font-mono text-amber-600">settings/platform.vat.base</code>)
               </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <button
                   type="button"
-                  onClick={() => setVatBase('total')}
+                  onClick={() => setVatBase('serviceFee')}
                   disabled={!vatEnabled}
                   className={`p-3.5 rounded-2xl border text-left transition-all ${
-                    vatBase === 'total'
+                    vatBase === 'serviceFee'
                       ? 'border-amber-400 bg-amber-50/50 dark:bg-amber-950/20 ring-2 ring-amber-400/40'
                       : 'border-gray-200 dark:border-zinc-800 bg-white dark:bg-zinc-800 opacity-70'
                   } ${!vatEnabled ? 'opacity-40 cursor-not-allowed' : ''}`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs text-gray-900 dark:text-white">Entire Order ("total")</span>
-                    {vatBase === 'total' && <CheckCircle2 className="w-4 h-4 text-amber-500" />}
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-bold text-xs text-gray-900 dark:text-white">Service fee only</span>
+                    {vatBase === 'serviceFee' && <CheckCircle2 className="w-4 h-4 text-amber-500 shrink-0" />}
                   </div>
                   <p className="text-[11px] text-gray-500 mt-1">
-                    Tax applies to full order amount: items subtotal + delivery fee + platform service fee.
+                    Default · Tax applies only to the platform service fee.
                   </p>
                 </button>
 
@@ -2336,15 +2335,41 @@ export const Settings: React.FC = () => {
                       : 'border-gray-200 dark:border-zinc-800 bg-white dark:bg-zinc-800 opacity-70'
                   } ${!vatEnabled ? 'opacity-40 cursor-not-allowed' : ''}`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs text-gray-900 dark:text-white">Fees Only ("fees")</span>
-                    {vatBase === 'fees' && <CheckCircle2 className="w-4 h-4 text-amber-500" />}
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-bold text-xs text-gray-900 dark:text-white">Delivery fee + service fee</span>
+                    {vatBase === 'fees' && <CheckCircle2 className="w-4 h-4 text-amber-500 shrink-0" />}
                   </div>
                   <p className="text-[11px] text-gray-500 mt-1">
-                    Tax applies strictly to platform revenue (delivery fee + service fee). Merchant food/store items exempt.
+                    Tax applies to delivery fee + platform service fee; items are exempt.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setVatBase('total')}
+                  disabled={!vatEnabled}
+                  className={`p-3.5 rounded-2xl border text-left transition-all ${
+                    vatBase === 'total'
+                      ? 'border-amber-400 bg-amber-50/50 dark:bg-amber-950/20 ring-2 ring-amber-400/40'
+                      : 'border-gray-200 dark:border-zinc-800 bg-white dark:bg-zinc-800 opacity-70'
+                  } ${!vatEnabled ? 'opacity-40 cursor-not-allowed' : ''}`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-bold text-xs text-gray-900 dark:text-white">Entire order</span>
+                    {vatBase === 'total' && <CheckCircle2 className="w-4 h-4 text-amber-500 shrink-0" />}
+                  </div>
+                  <p className="text-[11px] text-gray-500 mt-1">
+                    Tax applies to full order amount: items subtotal + delivery fee + service fee.
                   </p>
                 </button>
               </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/20 flex items-start gap-2.5 text-xs">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <span className="font-semibold text-amber-900 dark:text-amber-200">
+                Check VAT rules with your accountant.
+              </span>
             </div>
           </div>
 
@@ -2410,7 +2435,12 @@ export const Settings: React.FC = () => {
               const sampleGoodsTotal = sampleItems + sampleDelivery + sampleServiceFee;
               let sampleVatAmount = 0;
               let sampleCustomerTotal = sampleGoodsTotal;
-              const sampleTaxableBase = vatBase === 'total' ? sampleGoodsTotal : (sampleDelivery + sampleServiceFee);
+              const sampleTaxableBase =
+                vatBase === 'total'
+                  ? sampleGoodsTotal
+                  : vatBase === 'fees'
+                  ? sampleDelivery + sampleServiceFee
+                  : sampleServiceFee;
 
               if (vatEnabled && vatRate > 0) {
                 if (vatMode === 'added') {
@@ -2445,8 +2475,12 @@ export const Settings: React.FC = () => {
                   <div className="flex justify-between text-amber-900 dark:text-amber-400 font-medium">
                     <span>
                       VAT ({vatEnabled ? `${vatRate}%` : 'Disabled'} &bull;{' '}
-                      {vatBase === 'total' ? 'Full order' : 'Fees only'} &bull;{' '}
-                      {vatMode === 'added' ? 'Added' : 'Included'}):
+                      {vatBase === 'total'
+                        ? 'Entire order'
+                        : vatBase === 'fees'
+                        ? 'Delivery + service fee'
+                        : 'Service fee only'}{' '}
+                      &bull; {vatMode === 'added' ? 'Added' : 'Included'}):
                     </span>
                     <span className="font-bold">
                       {vatEnabled
@@ -2539,25 +2573,53 @@ export const Settings: React.FC = () => {
           </div>
         </div>
 
-        {/* Helper Explanatory Banner */}
-        <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 flex items-start gap-3">
-          <Radio className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <span className="font-extrabold text-xs text-amber-900 dark:text-amber-200 uppercase tracking-wider block">
-              Dispatch Rules & Batching Engine
-            </span>
-            <p className="text-xs text-gray-700 dark:text-zinc-300 leading-relaxed">
-              <strong>Priority</strong> = one rider, one booking. <strong>Standard</strong> = the order is held for up to holdMinutes after the merchant accepts it, and the hold ends early if the merchant marks it Ready. <strong>Saver</strong> = the order is held for the exact holdMinutes, even if the merchant marks it Ready. In both, if a compatible order is found the two go out together as a double booking immediately; otherwise the order goes out as a single booking when the hold ends. <em>maxBatch is the most orders one rider can carry (at least 2 for Standard and Saver; Priority stays 1).</em>
-            </p>
+        {/* 5 Dispatch Rules & Batching Engine Notice */}
+        <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 space-y-3">
+          <div className="flex items-start gap-3">
+            <Radio className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-1 flex-1">
+              <span className="font-extrabold text-xs text-amber-900 dark:text-amber-200 uppercase tracking-wider block">
+                Dispatch Rules & Batching Engine (5 Rules)
+              </span>
+              <ol className="text-xs text-gray-700 dark:text-zinc-300 space-y-1.5 list-decimal pl-4 leading-relaxed">
+                <li>
+                  <span className="inline-flex items-center gap-1 font-extrabold text-gray-900 dark:text-white">
+                    Same-service batching
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-gray-200 dark:bg-zinc-800 text-[10px] font-bold text-gray-700 dark:text-zinc-300">
+                      <Lock className="w-2.5 h-2.5" /> Fixed Rule
+                    </span>
+                  </span>{' '}
+                  — Orders only batch with orders of the same service type (e.g., Food with Food; Mart with Mart when enabled).
+                </li>
+                <li>
+                  <span className="inline-flex items-center gap-1 font-extrabold text-gray-900 dark:text-white">
+                    Same-direction batching
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-gray-200 dark:bg-zinc-800 text-[10px] font-bold text-gray-700 dark:text-zinc-300">
+                      <Lock className="w-2.5 h-2.5" /> Fixed Rule
+                    </span>
+                  </span>{' '}
+                  — Paired orders must head in the same direction within the Direction tolerance and Maximum detour limits below.
+                </li>
+                <li>
+                  <strong>Tier windows & capacity:</strong> <strong>Priority</strong> = one rider, one booking (<code className="font-mono">holdMinutes = 0</code>, <code className="font-mono">maxBatch = 1</code>). <strong>Standard</strong> = held up to <code className="font-mono">holdMinutes</code> after merchant accepts (ends early if marked Ready). <strong>Saver</strong> = held for the exact <code className="font-mono">holdMinutes</code>. In both, if a compatible order matches they dispatch together immediately.
+                </li>
+                <li>
+                  <strong>Stop proximity gaps:</strong> Paired bookings must satisfy both <strong>Pool Max Pickup Gap</strong> and <strong>Pool Max Dropoff Gap</strong>.
+                </li>
+                <li>
+                  <strong>Priority riders & Mart rule:</strong> Priority riders receive orders first for the head-start window (up to <code className="font-mono">priorityMaxBatch</code>), and Mart batching follows the single/double toggle below.
+                </li>
+              </ol>
+            </div>
           </div>
         </div>
 
-        {/* Global Dispatch & Pool Limits (Search radius is managed on Merchant Partners / Drivers pages) */}
+        {/* Global Dispatch, Direction & Pool Parameters */}
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <h4 className="text-xs font-extrabold uppercase tracking-wider text-gray-700 dark:text-zinc-300 flex items-center gap-2">
               <Compass className="w-4 h-4 text-amber-500" />
-              General Dispatch & Pool Parameters
+              General Dispatch, Direction & Pool Parameters
             </h4>
             <div className="flex items-center gap-2">
               <label className="text-xs font-bold text-gray-600 dark:text-zinc-400">
@@ -2580,7 +2642,7 @@ export const Settings: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             <div className="p-3.5 rounded-2xl bg-gray-50 dark:bg-zinc-850 border border-gray-200 dark:border-zinc-800">
               <label className="block text-[11px] font-extrabold uppercase text-gray-500 dark:text-zinc-400 mb-1">
                 Wave Dispatch Interval
@@ -2651,6 +2713,54 @@ export const Settings: React.FC = () => {
                 <span className="text-xs font-extrabold text-gray-500 dark:text-zinc-400">km</span>
               </div>
               <span className="text-[10px] text-gray-400 mt-1 block">Default: 3.0 km</span>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-gray-50 dark:bg-zinc-850 border border-gray-200 dark:border-zinc-800">
+              <label className="block text-[11px] font-extrabold uppercase text-gray-500 dark:text-zinc-400 mb-1">
+                Direction tolerance (degrees)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="0"
+                  max="180"
+                  step="1"
+                  value={dispatchSettings.batchDirectionToleranceDeg ?? 45}
+                  onChange={(e) =>
+                    setDispatchSettings((prev) => ({
+                      ...prev,
+                      batchDirectionToleranceDeg: Number(e.target.value)
+                    }))
+                  }
+                  className="w-full px-3 py-1.5 rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
+                />
+                <span className="text-xs font-extrabold text-gray-500 dark:text-zinc-400">&deg;</span>
+              </div>
+              <span className="text-[10px] text-gray-400 mt-1 block">Default: 45&deg;</span>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-gray-50 dark:bg-zinc-850 border border-gray-200 dark:border-zinc-800">
+              <label className="block text-[11px] font-extrabold uppercase text-gray-500 dark:text-zinc-400 mb-1">
+                Maximum detour (percent)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="0"
+                  max="200"
+                  step="1"
+                  value={dispatchSettings.batchMaxDetourPercent ?? 40}
+                  onChange={(e) =>
+                    setDispatchSettings((prev) => ({
+                      ...prev,
+                      batchMaxDetourPercent: Number(e.target.value)
+                    }))
+                  }
+                  className="w-full px-3 py-1.5 rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-bold text-gray-900 dark:text-white"
+                />
+                <span className="text-xs font-extrabold text-gray-500 dark:text-zinc-400">%</span>
+              </div>
+              <span className="text-[10px] text-gray-400 mt-1 block">Default: 40%</span>
             </div>
           </div>
         </div>
@@ -4230,7 +4340,7 @@ export const Settings: React.FC = () => {
         />
       )}
 
-      {/* Confirmation Modal for Taxes & Fees Save */}
+      {/* Confirmation Modal for Taxes Save */}
       {confirmSaveVatModalOpen && (
         <ConfirmationModal
           isOpen={confirmSaveVatModalOpen}
