@@ -378,6 +378,11 @@ export interface Merchant {
   pauseUntilTime?: any;
   closedUntil?: any;
   openUntil?: any;
+  adminLock?: boolean;
+  manualOverride?: {
+    state: 'open' | 'closed';
+    until?: any;
+  } | null;
   specialRadius?: MerchantSpecialRadius;
   locationChangedAt?: any;
   chainId?: string | null;
@@ -439,9 +444,15 @@ export interface AppServiceConfig {
   order: number;
 }
 
+export interface ServiceLayoutConfig {
+  rows: 1 | 2;
+  perRow: 4 | 5;
+}
+
 export interface AppDesignerSettings {
   convenienceColumns: ConvenienceColumnsCount;
   services?: AppServiceConfig[];
+  serviceLayout?: ServiceLayoutConfig;
   updatedAt?: any;
   updatedBy?: string;
 }

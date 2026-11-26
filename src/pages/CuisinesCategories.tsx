@@ -22,13 +22,15 @@ import type {
   ConvenienceColumnsCount,
   AppDesignerSettings,
   AppServiceConfig,
+  ServiceLayoutConfig,
   ReceiptDesignConfig,
   CheckoutSettings
 } from '../types';
 import {
   DEFAULT_RECEIPT_CONFIG,
   DEFAULT_CHECKOUT_SETTINGS,
-  DEFAULT_APP_SERVICES
+  DEFAULT_APP_SERVICES,
+  DEFAULT_SERVICE_LAYOUT
 } from '../constants';
 import {
   DEFAULT_FOOD_CATEGORIES,
@@ -46,7 +48,8 @@ import { ReceiptDesignerTab } from '../components/settings/ReceiptDesignerTab';
 import { CheckoutMustTryTab } from '../components/settings/CheckoutMustTryTab';
 import {
   ServicesDesignerTab,
-  normalizeAppServices
+  normalizeAppServices,
+  normalizeServiceLayout
 } from '../components/designer/ServicesDesignerTab';
 import { BannersPromos } from './BannersPromos';
 import {
@@ -314,6 +317,12 @@ export const CuisinesCategories: React.FC = () => {
   const [persistedAppServices, setPersistedAppServices] = useState<AppServiceConfig[]>(() =>
     normalizeAppServices(DEFAULT_APP_SERVICES)
   );
+  const [serviceLayout, setServiceLayout] = useState<ServiceLayoutConfig>(() => ({
+    ...DEFAULT_SERVICE_LAYOUT
+  }));
+  const [persistedServiceLayout, setPersistedServiceLayout] = useState<ServiceLayoutConfig>(() => ({
+    ...DEFAULT_SERVICE_LAYOUT
+  }));
 
   // Receipt design state (settings/receipt)
   const [receiptConfig, setReceiptConfig] = useState<ReceiptDesignConfig>(() =>
@@ -398,6 +407,7 @@ export const CuisinesCategories: React.FC = () => {
         let initialCols: ConvenienceColumnsCount = 2;
         let initialLayoutUpdatedAt: any = null;
         let initialServices: AppServiceConfig[] = normalizeAppServices(DEFAULT_APP_SERVICES);
+        let initialServiceLayout: ServiceLayoutConfig = { ...DEFAULT_SERVICE_LAYOUT };
         if (designerSnap.exists()) {
           const dData = designerSnap.data();
           initialCols = parseConvenienceColumns(dData.convenienceColumns);
@@ -405,11 +415,15 @@ export const CuisinesCategories: React.FC = () => {
           if (Array.isArray(dData.services)) {
             initialServices = normalizeAppServices(dData.services, DEFAULT_APP_SERVICES);
           }
+          if (dData.serviceLayout) {
+            initialServiceLayout = normalizeServiceLayout(dData.serviceLayout);
+          }
         } else {
           const localNow = Timestamp.now();
           const initialDesigner: AppDesignerSettings = {
             convenienceColumns: 2,
             services: initialServices,
+            serviceLayout: initialServiceLayout,
             updatedAt: getServerTs(),
             updatedBy: actor
           };
@@ -421,6 +435,8 @@ export const CuisinesCategories: React.FC = () => {
         setLayoutUpdatedAt(initialLayoutUpdatedAt);
         setAppServices(initialServices);
         setPersistedAppServices(normalizeAppServices(initialServices));
+        setServiceLayout(initialServiceLayout);
+        setPersistedServiceLayout({ ...initialServiceLayout });
 
         const initialReceipt = receiptSnap.exists()
           ? normalizeReceiptConfig(receiptSnap.data() as Partial<ReceiptDesignConfig>)
@@ -510,9 +526,11 @@ export const CuisinesCategories: React.FC = () => {
   const hasServicesChanges = useMemo(() => {
     return (
       JSON.stringify(normalizeAppServices(appServices)) !==
-      JSON.stringify(normalizeAppServices(persistedAppServices))
+        JSON.stringify(normalizeAppServices(persistedAppServices)) ||
+      serviceLayout.rows !== persistedServiceLayout.rows ||
+      serviceLayout.perRow !== persistedServiceLayout.perRow
     );
-  }, [appServices, persistedAppServices]);
+  }, [appServices, persistedAppServices, serviceLayout, persistedServiceLayout]);
 
   const hasReceiptChanges = useMemo(() => {
     return JSON.stringify(receiptConfig) !== JSON.stringify(persistedReceiptConfig);
@@ -797,6 +815,7 @@ export const CuisinesCategories: React.FC = () => {
 
     if (activeTab === 'services') {
       setAppServices(normalizeAppServices(persistedAppServices));
+      setServiceLayout({ ...persistedServiceLayout });
       setSavedBanner(false);
       showSuccess('Discarded unsaved Services changes.');
       return;
@@ -826,6 +845,7 @@ export const CuisinesCategories: React.FC = () => {
 
     if (activeTab === 'services') {
       setAppServices(normalizeAppServices(DEFAULT_APP_SERVICES));
+      setServiceLayout({ ...DEFAULT_SERVICE_LAYOUT });
       setResetModalOpen(false);
       showSuccess('Reset Services to defaults. Click Save to apply.');
       return;
@@ -1093,10 +1113,12 @@ export const CuisinesCategories: React.FC = () => {
             order: idx
           }))
         );
+        const cleanServiceLayout = normalizeServiceLayout(serviceLayout);
         await setDoc(
           doc(db, 'settings', 'appDesigner'),
           {
             services: cleanServices,
+            serviceLayout: cleanServiceLayout,
             updatedAt: now,
             updatedBy
           },
@@ -1109,16 +1131,18 @@ export const CuisinesCategories: React.FC = () => {
           action: 'UPDATE_APP_DESIGNER_SERVICES',
           entityType: 'settings',
           entityId: 'appDesigner',
-          details: `Updated customer app services (${cleanServices
+          details: `Updated customer app services & home layout (${cleanServiceLayout.rows} row(s), ${cleanServiceLayout.perRow}/row; visible: ${cleanServices
             .filter((s) => s.visible)
             .map((s) => `${s.label}:${s.placement}`)
             .join(', ')})`
         });
         setAppServices(cleanServices);
         setPersistedAppServices(normalizeAppServices(cleanServices));
+        setServiceLayout(cleanServiceLayout);
+        setPersistedServiceLayout({ ...cleanServiceLayout });
         setLayoutUpdatedAt(localNow);
         setSavedBanner(true);
-        showSuccess('Saved customer app Services!');
+        showSuccess('Saved customer app Services & layout!');
         return;
       }
 
@@ -2175,6 +2199,11 @@ export const CuisinesCategories: React.FC = () => {
           services={appServices}
           onChange={(next) => {
             setAppServices(next);
+            setSavedBanner(false);
+          }}
+          serviceLayout={serviceLayout}
+          onServiceLayoutChange={(next) => {
+            setServiceLayout(next);
             setSavedBanner(false);
           }}
           loading={loading}

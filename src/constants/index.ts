@@ -9,7 +9,8 @@ import {
   JobSalaryPeriod,
   JobApplicationStatus,
   LoanRulesSettings,
-  AppServiceConfig
+  AppServiceConfig,
+  ServiceLayoutConfig
 } from '../types';
 
 export type VehicleType = 'motorcycle' | 'tricycle' | 'car4' | 'car8';
@@ -362,3 +363,9 @@ export const DEFAULT_APP_SERVICES: AppServiceConfig[] = [
   { id: 'loans', label: 'Loans', iconUrl: '', visible: true, placement: 'more', order: 6 },
   { id: 'jobfair', label: 'Job Fair', iconUrl: '', visible: true, placement: 'more', order: 7 }
 ];
+
+export const DEFAULT_SERVICE_LAYOUT: ServiceLayoutConfig = {
+  rows: 1,
+  perRow: 4
+};
+

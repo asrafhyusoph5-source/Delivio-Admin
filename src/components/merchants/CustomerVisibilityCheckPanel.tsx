@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import L from 'leaflet';
 import type { City, Merchant } from '../../types';
-import { effectiveOpen } from '../../pages/Merchants';
+import { storeStatus } from '../../utils/storeStatus';
 import { findMatchingCity } from '../../utils/cityUtils';
 import {
   Eye,
@@ -213,8 +213,8 @@ export const CustomerVisibilityCheckPanel: React.FC<CustomerVisibilityCheckPanel
     const hasNameFailReason = 'Shop name is empty';
 
     // Rule 6/7: Open or Closed check (does NOT hide the shop from customers)
-    const openEval = effectiveOpen(merchant, platformTimezone, true, cityObj?.name);
-    const isOpenNow = openEval.isOpen && merchant.status === 'active';
+    const openEval = storeStatus(merchant, new Date());
+    const isOpenNow = openEval.open && merchant.status === 'active';
 
     const hidingRules = [
       {

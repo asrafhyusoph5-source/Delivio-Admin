@@ -28,6 +28,13 @@ import { logAuditEvent, logEditHistory } from '../utils/audit';
 import { exportToCsv } from '../utils/exportCsv';
 import { ExportDateModal } from '../components/common/ExportDateModal';
 import { formatTimestamp, formatRelativeTime, nowTs, dateToTs } from '../utils/date';
+import {
+  storeStatus,
+  getNextOpeningTime,
+  getNextClosingTime,
+  formatManilaDateTime,
+  parseStoreDate
+} from '../utils/storeStatus';
 import type {
   Merchant,
   MenuItem,
@@ -420,292 +427,14 @@ export const isItemAvailableNow = (
   return { available: true };
 };
 
+export { storeStatus };
+
 export function parseDate(val: any): Date | null {
-  if (!val) return null;
-  if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
-  if (typeof val.toDate === 'function') {
-    try {
-      const d = val.toDate();
-      return isNaN(d.getTime()) ? null : d;
-    } catch {
-      return null;
-    }
-  }
-  if (typeof val.toMillis === 'function') {
-    return new Date(val.toMillis());
-  }
-  if (typeof val === 'number') return new Date(val);
-  if (typeof val === 'string') {
-    const d = new Date(val);
-    return isNaN(d.getTime()) ? null : d;
-  }
-  if (val && typeof val.seconds === 'number') {
-    return new Date(val.seconds * 1000 + (val.nanoseconds ? val.nanoseconds / 1000000 : 0));
-  }
-  return null;
+  return parseStoreDate(val);
 }
 
 export function formatInPlatformTz(date: Date, platformTimezone: string = 'Asia/Manila'): string {
-  const tz = platformTimezone || 'Asia/Manila';
-  try {
-    return new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-      hour12: true
-    }).format(date);
-  } catch {
-    return date.toLocaleString();
-  }
-}
-
-export function effectiveOpen(
-  shop: Merchant,
-  platformTimezone: string = 'Asia/Manila',
-  serviceOn: boolean = true,
-  cityName?: string
-): {
-  isOpen: boolean;
-  reason: string;
-  closedUntilDate?: Date | null;
-  openUntilDate?: Date | null;
-} {
-  const now = new Date();
-  const tz = platformTimezone || 'Asia/Manila';
-
-  // 0. false if service is off in its city / platform
-  if (serviceOn === false) {
-    return {
-      isOpen: false,
-      reason: `Service off in ${cityName || 'city'}`
-    };
-  }
-
-  // 1. false if status != "active"
-  if (shop.status !== 'active') {
-    return { isOpen: false, reason: 'Suspended' };
-  }
-
-  // 2. false if closedUntil is set and now < closedUntil
-  const closedUntilDate = parseDate(shop.closedUntil);
-  if (closedUntilDate && now.getTime() < closedUntilDate.getTime()) {
-    const isFarFuture = closedUntilDate.getFullYear() >= 2099;
-    const formatted = isFarFuture ? '2100-01-01' : formatInPlatformTz(closedUntilDate, tz);
-    return {
-      isOpen: false,
-      reason: `Closed manually until ${formatted}`,
-      closedUntilDate
-    };
-  }
-
-  // 3. false if isPaused and now < pauseUntilTime
-  const pauseUntilDate = parseDate(shop.pauseUntilTime);
-  if (shop.isPaused && pauseUntilDate && now.getTime() < pauseUntilDate.getTime()) {
-    return {
-      isOpen: false,
-      reason: 'Paused'
-    };
-  }
-
-  // 4. true if openUntil is set and now < openUntil
-  const openUntilDate = parseDate(shop.openUntil);
-  if (openUntilDate && now.getTime() < openUntilDate.getTime()) {
-    return {
-      isOpen: true,
-      reason: `Open manually until ${formatInPlatformTz(openUntilDate, tz)}`,
-      openUntilDate
-    };
-  }
-
-  // 5. else if autoSchedule and hours exist, inside today's window (platform timezone, default "Asia/Manila"; overnight windows check yesterday)
-  if (shop.autoSchedule && shop.hours) {
-    let currentDayName = 'monday';
-    let currentTimeStr = '12:00';
-
-    try {
-      const dayFormatter = new Intl.DateTimeFormat('en-US', {
-        timeZone: tz,
-        weekday: 'long'
-      });
-      currentDayName = dayFormatter.format(now).toLowerCase();
-
-      const timeFormatter = new Intl.DateTimeFormat('en-GB', {
-        timeZone: tz,
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false
-      });
-      currentTimeStr = timeFormatter.format(now);
-    } catch {
-      const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-      currentDayName = days[now.getDay()];
-      currentTimeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    }
-
-    const daysOrder = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-    const currentDayIdx = daysOrder.indexOf(currentDayName);
-    const prevDayIdx = (currentDayIdx + 6) % 7;
-    const prevDayName = daysOrder[prevDayIdx];
-
-    const todaySchedule = shop.hours[currentDayName];
-    const yesterdaySchedule = shop.hours[prevDayName];
-
-    let insideWindow = false;
-
-    // Overnight window check from yesterday: if yesterday's window crossed midnight (close < open, e.g. 18:00 to 02:00)
-    if (yesterdaySchedule && !yesterdaySchedule.closed && yesterdaySchedule.isOpen !== false) {
-      const yOpen = yesterdaySchedule.open || '00:00';
-      const yClose = yesterdaySchedule.close || '00:00';
-      if (yClose < yOpen && currentTimeStr < yClose) {
-        insideWindow = true;
-      }
-    }
-
-    // Today's schedule check
-    if (!insideWindow && todaySchedule && !todaySchedule.closed && todaySchedule.isOpen !== false) {
-      const tOpen = todaySchedule.open || '08:00';
-      const tClose = todaySchedule.close || '22:00';
-      if (tClose > tOpen) {
-        // Standard daytime window
-        if (currentTimeStr >= tOpen && currentTimeStr < tClose) {
-          insideWindow = true;
-        }
-      } else if (tClose < tOpen) {
-        // Overnight window starting today
-        if (currentTimeStr >= tOpen) {
-          insideWindow = true;
-        }
-      }
-    }
-
-    if (insideWindow) {
-      return {
-        isOpen: true,
-        reason: 'Open (Operating hours)'
-      };
-    } else {
-      return {
-        isOpen: false,
-        reason: 'Outside hours'
-      };
-    }
-  }
-
-  // 6. else isOpen
-  return {
-    isOpen: Boolean(shop.isOpen),
-    reason: shop.isOpen ? 'Open' : 'Closed manually'
-  };
-}
-
-export const computeEffectiveMerchantOpen = effectiveOpen;
-
-export function getNextOpeningDate(
-  shop: Merchant,
-  platformTimezone: string = 'Asia/Manila'
-): { date: Date; isoString: string; displayString: string } {
-  const fallbackISO = '2100-01-01T00:00:00.000Z';
-  const fallbackDate = new Date(fallbackISO);
-  const fallbackDisplay = '2100-01-01';
-
-  if (!shop.autoSchedule || !shop.hours) {
-    return { date: fallbackDate, isoString: fallbackISO, displayString: fallbackDisplay };
-  }
-
-  const tz = platformTimezone || 'Asia/Manila';
-  const now = new Date();
-
-  let currentDayName = 'monday';
-  let currentTimeStr = '12:00';
-  let currentYear = now.getFullYear();
-  let currentMonth = now.getMonth() + 1;
-  let currentDayOfMonth = now.getDate();
-
-  try {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      weekday: 'long',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false
-    }).formatToParts(now);
-
-    for (const p of parts) {
-      if (p.type === 'weekday') currentDayName = p.value.toLowerCase();
-      if (p.type === 'year') currentYear = parseInt(p.value, 10);
-      if (p.type === 'month') currentMonth = parseInt(p.value, 10);
-      if (p.type === 'day') currentDayOfMonth = parseInt(p.value, 10);
-      if (p.type === 'hour') currentTimeStr = p.value + ':';
-      if (p.type === 'minute') currentTimeStr += p.value;
-    }
-  } catch {
-    const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-    currentDayName = days[now.getDay()];
-    currentTimeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  }
-
-  const daysOrder = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-  const currentDayIdx = daysOrder.indexOf(currentDayName);
-
-  // Check today first (if current time is before today's open time)
-  const todaySchedule = shop.hours[currentDayName];
-  if (
-    todaySchedule &&
-    !todaySchedule.closed &&
-    todaySchedule.isOpen !== false &&
-    todaySchedule.open &&
-    currentTimeStr < todaySchedule.open
-  ) {
-    const iso = `${String(currentYear).padStart(4, '0')}-${String(currentMonth).padStart(2, '0')}-${String(currentDayOfMonth).padStart(2, '0')}T${todaySchedule.open}:00+08:00`;
-    const parsed = new Date(iso);
-    return {
-      date: isNaN(parsed.getTime()) ? fallbackDate : parsed,
-      isoString: iso,
-      displayString: `Today at ${todaySchedule.open}`
-    };
-  }
-
-  // Look ahead across the next 7 days
-  for (let offset = 1; offset <= 7; offset++) {
-    const nextDayIdx = (currentDayIdx + offset) % 7;
-    const nextDayName = daysOrder[nextDayIdx];
-    const sched = shop.hours[nextDayName];
-    if (sched && !sched.closed && sched.isOpen !== false && sched.open) {
-      const d = new Date(now.getTime() + offset * 86400000);
-      let y = d.getFullYear();
-      let m = d.getMonth() + 1;
-      let dayNum = d.getDate();
-      try {
-        const parts = new Intl.DateTimeFormat('en-US', {
-          timeZone: tz,
-          year: 'numeric',
-          month: 'numeric',
-          day: 'numeric'
-        }).formatToParts(d);
-        for (const p of parts) {
-          if (p.type === 'year') y = parseInt(p.value, 10);
-          if (p.type === 'month') m = parseInt(p.value, 10);
-          if (p.type === 'day') dayNum = parseInt(p.value, 10);
-        }
-      } catch {}
-
-      const iso = `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}T${sched.open}:00+08:00`;
-      const parsed = new Date(iso);
-      const capitalizedDay = nextDayName.charAt(0).toUpperCase() + nextDayName.slice(1);
-      return {
-        date: isNaN(parsed.getTime()) ? fallbackDate : parsed,
-        isoString: iso,
-        displayString: offset === 1 ? `Tomorrow at ${sched.open}` : `${capitalizedDay} at ${sched.open}`
-      };
-    }
-  }
-
-  return { date: fallbackDate, isoString: fallbackISO, displayString: fallbackDisplay };
+  return formatManilaDateTime(date, platformTimezone || 'Asia/Manila');
 }
 
 export function getMerchantRealRating(merchant: Pick<Merchant, 'ratingSum' | 'ratingCount'>): {
@@ -813,8 +542,13 @@ export const Merchants: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [posLastSaleMap, setPosLastSaleMap] = useState<Record<string, Date | null>>({});
 
-  // Platform Timezone & Services
+  // Platform Timezone & Services & Live Clock
   const [platformTimezone, setPlatformTimezone] = useState('Asia/Manila');
+  const [nowTick, setNowTick] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNowTick(new Date()), 15000);
+    return () => clearInterval(timer);
+  }, []);
   const [platformServices, setPlatformServices] = useState<Record<string, boolean>>({
     food: true,
     convenience: true,
@@ -1112,6 +846,8 @@ export const Merchants: React.FC = () => {
           pauseUntilTime: dt.pauseUntilTime,
           closedUntil: dt.closedUntil || null,
           openUntil: dt.openUntil || null,
+          adminLock: Boolean(dt.adminLock),
+          manualOverride: dt.manualOverride || null,
           specialRadius: dt.specialRadius || null,
           chainId: dt.chainId || undefined,
           chainName: dt.chainName || undefined,
@@ -2977,7 +2713,7 @@ export const Merchants: React.FC = () => {
     }
   };
 
-  // Open / Close Toggle
+  // Manual Open / Closed Switch (clears timed override when toggled directly)
   const handleToggleOpenClose = async () => {
     if (!selectedMerchant) return;
     try {
@@ -2985,104 +2721,194 @@ export const Merchants: React.FC = () => {
       const mRef = doc(db, 'merchants', selectedMerchant.id);
       await updateDoc(mRef, {
         isOpen: newOpenState,
+        manualOverride: null,
+        closedUntil: null,
         updatedAt: nowTs()
       });
 
-      showSuccess(`Store is now ${newOpenState ? 'OPEN' : 'CLOSED'}`);
-      setSelectedMerchant((prev) => (prev ? { ...prev, isOpen: newOpenState } : null));
-      setMerchants((prev) =>
-        prev.map((m) => (m.id === selectedMerchant.id ? { ...m, isOpen: newOpenState } : m))
+      showSuccess(`Manual switch set to ${newOpenState ? 'OPEN' : 'CLOSED'}`);
+      setSelectedMerchant((prev) =>
+        prev ? { ...prev, isOpen: newOpenState, manualOverride: null, closedUntil: null } : null
       );
-    } catch (err: any) {
-      showError(err);
-    }
-  };
-
-  // Force Close (closedUntil = next opening or 2100-01-01)
-  const handleForceCloseMerchant = async (merchantToClose: Merchant) => {
-    try {
-      const nextOpening = getNextOpeningDate(merchantToClose, platformTimezone);
-      const closedUntilTs = dateToTs(nextOpening.date);
-      const mRef = doc(db, 'merchants', merchantToClose.id);
-      await updateDoc(mRef, {
-        closedUntil: closedUntilTs,
-        isOpen: false,
-        updatedAt: nowTs()
-      });
-
-      const adminId = adminProfile?.uid || 'admin';
-      const adminName = adminProfile?.name || 'Administrator';
-
-      await logAuditEvent({
-        adminId,
-        adminName,
-        adminEmail: adminProfile?.email,
-        action: 'MERCHANT_FORCE_CLOSE',
-        entityType: 'merchant',
-        entityId: merchantToClose.id,
-        details: `Force closed merchant "${merchantToClose.name}" until ${nextOpening.displayString} (${nextOpening.isoString})`,
-        oldValue: { closedUntil: merchantToClose.closedUntil || null, isOpen: merchantToClose.isOpen },
-        newValue: { closedUntil: nextOpening.isoString, isOpen: false }
-      });
-
       setMerchants((prev) =>
         prev.map((m) =>
-          m.id === merchantToClose.id
-            ? { ...m, closedUntil: closedUntilTs, isOpen: false }
+          m.id === selectedMerchant.id
+            ? { ...m, isOpen: newOpenState, manualOverride: null, closedUntil: null }
             : m
         )
       );
-      if (selectedMerchant && selectedMerchant.id === merchantToClose.id) {
-        setSelectedMerchant((prev) =>
-          prev ? { ...prev, closedUntil: closedUntilTs, isOpen: false } : null
-        );
-      }
-
-      showSuccess(`Force closed "${merchantToClose.name}" until ${nextOpening.displayString}.`);
+      setNowTick(new Date());
     } catch (err: any) {
       showError(err);
     }
   };
 
-  // Reopen (closedUntil null)
-  const handleReopenMerchant = async (merchantToReopen: Merchant) => {
+  // Manual Open Override ("Open now")
+  const handleOpenNowMerchant = async (merchantToOpen: Merchant) => {
     try {
-      const mRef = doc(db, 'merchants', merchantToReopen.id);
+      const now = new Date();
+      const nextClose = merchantToOpen.autoSchedule
+        ? getNextClosingTime(merchantToOpen, now, 'Asia/Manila')
+        : null;
+      const untilTs = nextClose ? dateToTs(nextClose) : null;
+      const nextOverride = { state: 'open' as const, until: untilTs };
+
+      const mRef = doc(db, 'merchants', merchantToOpen.id);
       await updateDoc(mRef, {
+        manualOverride: nextOverride,
         closedUntil: null,
         isOpen: true,
         updatedAt: nowTs()
       });
 
-      const adminId = adminProfile?.uid || 'admin';
-      const adminName = adminProfile?.name || 'Administrator';
+      await logAuditEvent({
+        adminId: adminProfile?.uid || 'admin',
+        adminName: adminProfile?.name || 'Administrator',
+        adminEmail: adminProfile?.email,
+        action: 'MERCHANT_OPEN_NOW',
+        entityType: 'merchant',
+        entityId: merchantToOpen.id,
+        details: nextClose
+          ? `Manual override "Open now" for "${merchantToOpen.name}" until ${formatManilaDateTime(nextClose)}`
+          : `Manual override "Open now" for "${merchantToOpen.name}" (until changed)`
+      });
+
+      const patch = { manualOverride: nextOverride, closedUntil: null, isOpen: true };
+      setMerchants((prev) => prev.map((m) => (m.id === merchantToOpen.id ? { ...m, ...patch } : m)));
+      if (selectedMerchant && selectedMerchant.id === merchantToOpen.id) {
+        setSelectedMerchant((prev) => (prev ? { ...prev, ...patch } : null));
+      }
+      setNowTick(new Date());
+
+      showSuccess(
+        nextClose
+          ? `"${merchantToOpen.name}" opened until ${formatManilaDateTime(nextClose)}.`
+          : `"${merchantToOpen.name}" opened (stays until changed).`
+      );
+    } catch (err: any) {
+      showError(err);
+    }
+  };
+
+  // Manual Close Override ("Close now")
+  const handleCloseNowMerchant = async (merchantToClose: Merchant) => {
+    try {
+      const now = new Date();
+      const nextOpen = merchantToClose.autoSchedule
+        ? getNextOpeningTime(merchantToClose, now, 'Asia/Manila')
+        : null;
+      const untilTs = nextOpen ? dateToTs(nextOpen) : null;
+      const nextOverride = { state: 'closed' as const, until: untilTs };
+
+      const mRef = doc(db, 'merchants', merchantToClose.id);
+      await updateDoc(mRef, {
+        manualOverride: nextOverride,
+        closedUntil: untilTs,
+        isOpen: false,
+        updatedAt: nowTs()
+      });
 
       await logAuditEvent({
-        adminId,
-        adminName,
+        adminId: adminProfile?.uid || 'admin',
+        adminName: adminProfile?.name || 'Administrator',
         adminEmail: adminProfile?.email,
-        action: 'MERCHANT_REOPEN',
+        action: 'MERCHANT_CLOSE_NOW',
         entityType: 'merchant',
-        entityId: merchantToReopen.id,
-        details: `Reopened merchant "${merchantToReopen.name}" (cleared closedUntil, set isOpen true)`,
-        oldValue: { closedUntil: merchantToReopen.closedUntil || null, isOpen: merchantToReopen.isOpen },
-        newValue: { closedUntil: null, isOpen: true }
+        entityId: merchantToClose.id,
+        details: nextOpen
+          ? `Manual override "Close now" for "${merchantToClose.name}" until ${formatManilaDateTime(nextOpen)}`
+          : `Manual override "Close now" for "${merchantToClose.name}" (until changed)`
+      });
+
+      const patch = { manualOverride: nextOverride, closedUntil: untilTs, isOpen: false };
+      setMerchants((prev) => prev.map((m) => (m.id === merchantToClose.id ? { ...m, ...patch } : m)));
+      if (selectedMerchant && selectedMerchant.id === merchantToClose.id) {
+        setSelectedMerchant((prev) => (prev ? { ...prev, ...patch } : null));
+      }
+      setNowTick(new Date());
+
+      showSuccess(
+        nextOpen
+          ? `"${merchantToClose.name}" closed until ${formatManilaDateTime(nextOpen)}.`
+          : `"${merchantToClose.name}" closed (stays until changed).`
+      );
+    } catch (err: any) {
+      showError(err);
+    }
+  };
+
+  // Force close -> sets adminLock true ("Closed by Delivio")
+  const handleForceCloseMerchant = async (merchantToClose: Merchant) => {
+    try {
+      const mRef = doc(db, 'merchants', merchantToClose.id);
+      await updateDoc(mRef, {
+        adminLock: true,
+        updatedAt: nowTs()
+      });
+
+      await logAuditEvent({
+        adminId: adminProfile?.uid || 'admin',
+        adminName: adminProfile?.name || 'Administrator',
+        adminEmail: adminProfile?.email,
+        action: 'MERCHANT_FORCE_CLOSE',
+        entityType: 'merchant',
+        entityId: merchantToClose.id,
+        details: `Force closed merchant "${merchantToClose.name}" (adminLock = true, Closed by Delivio)`,
+        oldValue: { adminLock: Boolean(merchantToClose.adminLock) },
+        newValue: { adminLock: true }
       });
 
       setMerchants((prev) =>
-        prev.map((m) =>
-          m.id === merchantToReopen.id
-            ? { ...m, closedUntil: null, isOpen: true }
-            : m
-        )
+        prev.map((m) => (m.id === merchantToClose.id ? { ...m, adminLock: true } : m))
       );
-      if (selectedMerchant && selectedMerchant.id === merchantToReopen.id) {
-        setSelectedMerchant((prev) =>
-          prev ? { ...prev, closedUntil: null, isOpen: true } : null
-        );
+      if (selectedMerchant && selectedMerchant.id === merchantToClose.id) {
+        setSelectedMerchant((prev) => (prev ? { ...prev, adminLock: true } : null));
       }
+      setNowTick(new Date());
 
-      showSuccess(`Reopened "${merchantToReopen.name}". Store is now available.`);
+      showSuccess(`Force closed "${merchantToClose.name}" (Closed by Delivio).`);
+    } catch (err: any) {
+      showError(err);
+    }
+  };
+
+  // Remove force close -> clears adminLock, manualOverride, and closedUntil
+  const handleRemoveForceCloseMerchant = async (merchantToUnlock: Merchant) => {
+    try {
+      const mRef = doc(db, 'merchants', merchantToUnlock.id);
+      await updateDoc(mRef, {
+        adminLock: false,
+        manualOverride: null,
+        closedUntil: null,
+        updatedAt: nowTs()
+      });
+
+      await logAuditEvent({
+        adminId: adminProfile?.uid || 'admin',
+        adminName: adminProfile?.name || 'Administrator',
+        adminEmail: adminProfile?.email,
+        action: 'MERCHANT_REMOVE_FORCE_CLOSE',
+        entityType: 'merchant',
+        entityId: merchantToUnlock.id,
+        details: `Removed force close for "${merchantToUnlock.name}" (cleared adminLock, manualOverride, closedUntil)`,
+        oldValue: {
+          adminLock: Boolean(merchantToUnlock.adminLock),
+          manualOverride: merchantToUnlock.manualOverride || null,
+          closedUntil: merchantToUnlock.closedUntil || null
+        },
+        newValue: { adminLock: false, manualOverride: null, closedUntil: null }
+      });
+
+      const patch = { adminLock: false, manualOverride: null, closedUntil: null };
+      setMerchants((prev) =>
+        prev.map((m) => (m.id === merchantToUnlock.id ? { ...m, ...patch } : m))
+      );
+      if (selectedMerchant && selectedMerchant.id === merchantToUnlock.id) {
+        setSelectedMerchant((prev) => (prev ? { ...prev, ...patch } : null));
+      }
+      setNowTick(new Date());
+
+      showSuccess(`Removed force close for "${merchantToUnlock.name}".`);
     } catch (err: any) {
       showError(err);
     }
@@ -4250,11 +4076,9 @@ export const Merchants: React.FC = () => {
       if (chainFilter !== 'all' && chainFilter !== 'chains_only' && chainFilter !== 'single_only') {
         if (m.chainId !== chainFilter) return false;
       }
-      const sOn = isMerchantServiceOn(m);
-      const cObj = cities.find((c) => c.id === m.cityId);
-      const eff = effectiveOpen(m, platformTimezone, sOn, cObj?.name);
-      if (openFilter === 'open' && !eff.isOpen) return false;
-      if (openFilter === 'closed' && eff.isOpen) return false;
+      const eff = storeStatus(m, nowTick);
+      if (openFilter === 'open' && !eff.open) return false;
+      if (openFilter === 'closed' && eff.open) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
         const n = (m.name || '').toLowerCase();
@@ -4267,7 +4091,7 @@ export const Merchants: React.FC = () => {
       }
       return true;
     });
-  }, [merchants, selectedCityId, typeFilter, categoryFilter, statusFilter, chainFilter, openFilter, searchQuery, platformTimezone, platformServices, cities, mainCategories]);
+  }, [merchants, selectedCityId, typeFilter, categoryFilter, statusFilter, chainFilter, openFilter, searchQuery, nowTick, platformServices, cities, mainCategories]);
 
   // Group filteredMerchants into expandable chain rows and standalone single shop rows
   const groupedDisplayRows = useMemo(() => {
@@ -4340,7 +4164,7 @@ export const Merchants: React.FC = () => {
       });
     }
     const rows = list.map((m) => {
-      const eff = effectiveOpen(m, platformTimezone);
+      const eff = storeStatus(m, nowTick);
       return {
         ID: m.id,
         Name: m.name,
@@ -4348,7 +4172,7 @@ export const Merchants: React.FC = () => {
         Phone: m.phone,
         Type: m.type,
         Status: m.status,
-        EffectiveStatus: eff.isOpen ? 'Open' : 'Closed',
+        EffectiveStatus: eff.open ? 'Open' : 'Closed',
         EffectiveReason: eff.reason,
         CommissionRate: m.commissionRate ?? defaultMerchantCommission,
         CreatedAt: m.createdAt?.toDate ? m.createdAt.toDate().toISOString() : m.createdAt || 'N/A'
@@ -4567,9 +4391,7 @@ export const Merchants: React.FC = () => {
                         Boolean(searchQuery.trim());
                       const openCount = row.outlets.filter((o) => {
                         if (o.status === 'suspended') return false;
-                        const sOn = isMerchantServiceOn(o);
-                        const cObj = cities.find((c) => c.id === o.cityId);
-                        return effectiveOpen(o, platformTimezone, sOn, cObj?.name).isOpen;
+                        return storeStatus(o, nowTick).open;
                       }).length;
                       const suspendedCount = row.outlets.filter((o) => o.status === 'suspended').length;
                       const closedCount = row.outlets.length - openCount - suspendedCount;
@@ -4811,9 +4633,7 @@ export const Merchants: React.FC = () => {
                                 </td>
                                 <td className="px-4 py-3">
                                   {(() => {
-                                    const sOn = isMerchantServiceOn(m);
-                                    const cObj = cities.find((c) => c.id === m.cityId);
-                                    const eff = effectiveOpen(m, platformTimezone, sOn, cObj?.name);
+                                    const eff = storeStatus(m, nowTick);
                                     const isSuspended = m.status === 'suspended';
                                     return (
                                       <div className="flex flex-col gap-1">
@@ -4822,7 +4642,7 @@ export const Merchants: React.FC = () => {
                                             className={`w-2 h-2 rounded-full shrink-0 ${
                                               isSuspended
                                                 ? 'bg-red-500'
-                                                : eff.isOpen
+                                                : eff.open
                                                 ? 'bg-emerald-500'
                                                 : 'bg-gray-400'
                                             }`}
@@ -4831,12 +4651,12 @@ export const Merchants: React.FC = () => {
                                             className={`font-bold ${
                                               isSuspended
                                                 ? 'text-red-600 dark:text-red-400'
-                                                : eff.isOpen
+                                                : eff.open
                                                 ? 'text-emerald-700 dark:text-emerald-400'
                                                 : 'text-gray-700 dark:text-zinc-300'
                                             }`}
                                           >
-                                            {isSuspended ? 'Suspended' : eff.isOpen ? 'Open' : 'Closed'}
+                                            {isSuspended ? 'Suspended' : eff.open ? 'Open' : 'Closed'}
                                           </span>
                                         </div>
                                         <span className="text-[10px] text-gray-500 dark:text-zinc-400 truncate max-w-[180px]" title={eff.reason}>
@@ -4869,39 +4689,29 @@ export const Merchants: React.FC = () => {
                                 </td>
                                 <td className="px-4 py-3 text-right">
                                   <div className="flex items-center justify-end gap-1.5">
-                                    {(() => {
-                                      const isForceClosed = Boolean(
-                                        m.closedUntil &&
-                                        parseDate(m.closedUntil) &&
-                                        new Date().getTime() < parseDate(m.closedUntil)!.getTime()
-                                      );
-                                      if (isForceClosed) {
-                                        return (
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              handleReopenMerchant(m);
-                                            }}
-                                            className="px-2 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100"
-                                          >
-                                            Reopen
-                                          </button>
-                                        );
-                                      }
-                                      return (
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            handleForceCloseMerchant(m);
-                                          }}
-                                          className="px-2 py-1 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800 hover:bg-amber-100"
-                                        >
-                                          Force close
-                                        </button>
-                                      );
-                                    })()}
+                                    {Boolean(m.adminLock) ? (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleRemoveForceCloseMerchant(m);
+                                        }}
+                                        className="px-2 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100"
+                                      >
+                                        Remove force close
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleForceCloseMerchant(m);
+                                        }}
+                                        className="px-2 py-1 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800 hover:bg-amber-100"
+                                      >
+                                        Force close
+                                      </button>
+                                    )}
                                     <button
                                       onClick={(e) => {
                                         e.stopPropagation();
@@ -4991,7 +4801,7 @@ export const Merchants: React.FC = () => {
                           {(() => {
                             const sOn = isMerchantServiceOn(m);
                             const cObj = cities.find((c) => c.id === m.cityId);
-                            const eff = effectiveOpen(m, platformTimezone, sOn, cObj?.name);
+                            const eff = storeStatus(m, nowTick);
                             const isSuspended = m.status === 'suspended';
                             return (
                               <div className="flex flex-col gap-1">
@@ -5000,7 +4810,7 @@ export const Merchants: React.FC = () => {
                                     className={`w-2 h-2 rounded-full shrink-0 ${
                                       isSuspended
                                         ? 'bg-red-500'
-                                        : eff.isOpen
+                                        : eff.open
                                         ? 'bg-emerald-500'
                                         : 'bg-gray-400'
                                     }`}
@@ -5009,12 +4819,12 @@ export const Merchants: React.FC = () => {
                                     className={`font-bold ${
                                       isSuspended
                                         ? 'text-red-600 dark:text-red-400'
-                                        : eff.isOpen
+                                        : eff.open
                                         ? 'text-emerald-700 dark:text-emerald-400'
                                         : 'text-gray-700 dark:text-zinc-300'
                                     }`}
                                   >
-                                    {isSuspended ? 'Suspended' : eff.isOpen ? 'Open' : 'Closed'}
+                                    {isSuspended ? 'Suspended' : eff.open ? 'Open' : 'Closed'}
                                   </span>
                                 </div>
                                 {!sOn && (
@@ -5056,41 +4866,31 @@ export const Merchants: React.FC = () => {
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="flex items-center justify-end gap-1.5">
-                            {(() => {
-                              const isForceClosed = Boolean(
-                                m.closedUntil &&
-                                parseDate(m.closedUntil) &&
-                                new Date().getTime() < parseDate(m.closedUntil)!.getTime()
-                              );
-                              if (isForceClosed) {
-                                return (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleReopenMerchant(m);
-                                    }}
-                                    title="Clear closedUntil and reopen this merchant"
-                                    className="px-2 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 transition-colors"
-                                  >
-                                    Reopen
-                                  </button>
-                                );
-                              }
-                              return (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleForceCloseMerchant(m);
-                                  }}
-                                  title="Force close until next opening or 2100-01-01"
-                                  className="px-2 py-1 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800 hover:bg-amber-100 transition-colors"
-                                >
-                                  Force close
-                                </button>
-                              );
-                            })()}
+                            {Boolean(m.adminLock) ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveForceCloseMerchant(m);
+                                }}
+                                title="Clear adminLock, manualOverride, and closedUntil"
+                                className="px-2 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 transition-colors"
+                              >
+                                Remove force close
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleForceCloseMerchant(m);
+                                }}
+                                title="Force close (sets adminLock true: Closed by Delivio)"
+                                className="px-2 py-1 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800 hover:bg-amber-100 transition-colors"
+                              >
+                                Force close
+                              </button>
+                            )}
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -5146,19 +4946,19 @@ export const Merchants: React.FC = () => {
                     {(() => {
                       const sOn = isMerchantServiceOn(selectedMerchant);
                       const cObj = cities.find((c) => c.id === selectedMerchant.cityId);
-                      const eff = effectiveOpen(selectedMerchant, platformTimezone, sOn, cObj?.name);
+                      const eff = storeStatus(selectedMerchant, nowTick);
                       return (
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span
                             title={eff.reason}
                             className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1.5 ${
-                              eff.isOpen
+                              eff.open
                                 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300'
                                 : 'bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300 border border-gray-300'
                             }`}
                           >
-                            <span className={`w-1.5 h-1.5 rounded-full ${eff.isOpen ? 'bg-emerald-500' : 'bg-gray-400'}`} />
-                            <span>{eff.isOpen ? 'Open' : 'Closed'}</span>
+                            <span className={`w-1.5 h-1.5 rounded-full ${eff.open ? 'bg-emerald-500' : 'bg-gray-400'}`} />
+                            <span>{eff.open ? 'Open' : 'Closed'}</span>
                             <span className="font-normal opacity-80">({eff.reason})</span>
                           </span>
                           {!sOn && (
@@ -5193,35 +4993,25 @@ export const Merchants: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2">
-                {(() => {
-                  const isForceClosed = Boolean(
-                    selectedMerchant.closedUntil &&
-                    parseDate(selectedMerchant.closedUntil) &&
-                    new Date().getTime() < parseDate(selectedMerchant.closedUntil)!.getTime()
-                  );
-                  if (isForceClosed) {
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => handleReopenMerchant(selectedMerchant)}
-                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-xs transition-colors"
-                      >
-                        <Play className="w-3.5 h-3.5" />
-                        <span>Reopen</span>
-                      </button>
-                    );
-                  }
-                  return (
-                    <button
-                      type="button"
-                      onClick={() => handleForceCloseMerchant(selectedMerchant)}
-                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white flex items-center gap-1.5 shadow-xs transition-colors"
-                    >
-                      <Ban className="w-3.5 h-3.5" />
-                      <span>Force close</span>
-                    </button>
-                  );
-                })()}
+                {Boolean(selectedMerchant.adminLock) ? (
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveForceCloseMerchant(selectedMerchant)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-xs transition-colors"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>Remove force close</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleForceCloseMerchant(selectedMerchant)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white flex items-center gap-1.5 shadow-xs transition-colors"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    <span>Force close</span>
+                  </button>
+                )}
 
                 <button
                   onClick={() => setSelectedMerchant(null)}
@@ -5759,9 +5549,7 @@ export const Merchants: React.FC = () => {
                               const isCurrent = o.id === selectedMerchant.id;
                               const orderCount = outletOrderCountMap[o.id] || 0;
                               const ordersToday = outletOrdersTodayMap[o.id] || 0;
-                              const sOn = isMerchantServiceOn(o);
-                              const cObj = cities.find((c) => c.id === o.cityId);
-                              const eff = effectiveOpen(o, platformTimezone, sOn, cObj?.name);
+                              const eff = storeStatus(o, nowTick);
 
                               return (
                                 <tr
@@ -5802,12 +5590,12 @@ export const Merchants: React.FC = () => {
                                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold w-fit ${
                                           o.status === 'suspended'
                                             ? 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300'
-                                            : eff.isOpen
+                                            : eff.open
                                             ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
                                             : 'bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300'
                                         }`}
                                       >
-                                        {o.status === 'suspended' ? 'Deactivated' : eff.isOpen ? 'Active • Open' : 'Active • Closed'}
+                                        {o.status === 'suspended' ? 'Deactivated' : eff.open ? 'Active • Open' : 'Active • Closed'}
                                       </span>
                                     </div>
                                   </td>
@@ -5871,21 +5659,29 @@ export const Merchants: React.FC = () => {
               {/* TAB 2: STATUS & OPERATING HOURS */}
               {activeTab === 'status' && (
                 <div className="space-y-6">
-                  {/* Effective Live Status Indicator Card */}
+                  {/* Effective Live Status Card + Force Close + Manual Open/Closed Override */}
                   {(() => {
-                    const eff = effectiveOpen(selectedMerchant, platformTimezone);
-                    const isForceClosed = Boolean(
-                      selectedMerchant.closedUntil &&
-                      parseDate(selectedMerchant.closedUntil) &&
-                      new Date().getTime() < parseDate(selectedMerchant.closedUntil)!.getTime()
+                    const st = storeStatus(selectedMerchant, nowTick);
+                    const isLocked = Boolean(selectedMerchant.adminLock);
+                    const nextClosing = selectedMerchant.autoSchedule
+                      ? getNextClosingTime(selectedMerchant, nowTick, 'Asia/Manila')
+                      : null;
+                    const nextOpening = selectedMerchant.autoSchedule
+                      ? getNextOpeningTime(selectedMerchant, nowTick, 'Asia/Manila')
+                      : null;
+                    const overrideUntil = parseDate(selectedMerchant.manualOverride?.until);
+                    const overrideActive = Boolean(
+                      selectedMerchant.manualOverride &&
+                        overrideUntil &&
+                        nowTick.getTime() < overrideUntil.getTime()
                     );
-                    const nextOpening = getNextOpeningDate(selectedMerchant, platformTimezone);
 
                     return (
                       <div className="space-y-3">
+                        {/* Effective Status Line from storeStatus */}
                         <div
                           className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                            eff.isOpen
+                            st.open
                               ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800'
                               : 'bg-gray-50 dark:bg-zinc-900 border-gray-200 dark:border-zinc-800'
                           }`}
@@ -5894,58 +5690,155 @@ export const Merchants: React.FC = () => {
                             <div className="flex items-center gap-2">
                               <span
                                 className={`w-3 h-3 rounded-full ${
-                                  eff.isOpen ? 'bg-emerald-500 animate-pulse' : 'bg-gray-400'
+                                  st.open ? 'bg-emerald-500 animate-pulse' : 'bg-gray-400'
                                 }`}
                               />
                               <span className="font-extrabold text-sm text-gray-900 dark:text-white">
-                                Effective Status: {eff.isOpen ? 'OPEN FOR ORDERS' : 'CLOSED TO CUSTOMERS'}
+                                Effective Status: {st.open ? 'OPEN' : 'CLOSED'}
                               </span>
                             </div>
-                            <p className="text-xs text-gray-600 dark:text-zinc-400">
-                              Reason: <strong className="text-gray-900 dark:text-white">{eff.reason}</strong> (Timezone: <code className="font-mono text-amber-600">{platformTimezone}</code>)
+                            <p className="text-xs text-gray-600 dark:text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span>
+                                Reason: <strong className="text-gray-900 dark:text-white">{st.reason}</strong>
+                              </span>
+                              <span>·</span>
+                              <span className="tabular-nums">
+                                Next change:{' '}
+                                <strong className="text-gray-900 dark:text-white">
+                                  {st.nextChange
+                                    ? formatManilaDateTime(st.nextChange, 'Asia/Manila')
+                                    : isLocked
+                                    ? 'Until force close is removed'
+                                    : selectedMerchant.status !== 'active'
+                                    ? 'Account suspended'
+                                    : 'Until changed'}
+                                </strong>
+                              </span>
                             </p>
                           </div>
 
                           <span
                             className={`self-start sm:self-auto px-3 py-1 rounded-full text-xs font-bold ${
-                              eff.isOpen
+                              st.open
                                 ? 'bg-emerald-600 text-white'
                                 : 'bg-gray-200 dark:bg-zinc-700 text-gray-800 dark:text-zinc-200'
                             }`}
                           >
-                            {eff.isOpen ? 'Active Online' : 'Offline / Closed'}
+                            {st.open ? 'Open' : 'Closed'}
                           </span>
                         </div>
 
-                        {/* Force Close & Reopen Override Controls */}
+                        {/* Manual Open / Closed Override */}
+                        <div className="p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 space-y-3">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                              <div className="font-bold text-sm text-gray-900 dark:text-white">
+                                Manual Open / Closed Override
+                              </div>
+                              <p className="text-xs text-gray-500 dark:text-zinc-400 mt-0.5">
+                                {isLocked
+                                  ? 'Locked by Force close — remove force close first to apply manual overrides.'
+                                  : selectedMerchant.autoSchedule
+                                  ? 'Temporarily opens until next closing time or closes until next opening time, then resumes weekly schedule.'
+                                  : 'Auto-schedule is off: Open now / Close now and the manual switch stay active until changed.'}
+                              </p>
+                              {overrideActive && selectedMerchant.manualOverride && (
+                                <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 mt-1 tabular-nums">
+                                  Active override: {selectedMerchant.manualOverride.state === 'open' ? 'Open' : 'Closed'} until{' '}
+                                  {formatManilaDateTime(overrideUntil, 'Asia/Manila')}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isLocked}
+                                onClick={() => handleOpenNowMerchant(selectedMerchant)}
+                                title={
+                                  nextClosing
+                                    ? `Sets manualOverride open until ${formatManilaDateTime(nextClosing, 'Asia/Manila')}`
+                                    : 'Sets manualOverride open (stays until changed)'
+                                }
+                                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 disabled:opacity-40 transition-colors"
+                              >
+                                <Play className="w-3.5 h-3.5" />
+                                <span>Open now</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isLocked}
+                                onClick={() => handleCloseNowMerchant(selectedMerchant)}
+                                title={
+                                  nextOpening
+                                    ? `Sets manualOverride closed until ${formatManilaDateTime(nextOpening, 'Asia/Manila')}`
+                                    : 'Sets manualOverride closed (stays until changed)'
+                                }
+                                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-gray-800 hover:bg-gray-900 dark:bg-zinc-700 dark:hover:bg-zinc-600 text-white flex items-center gap-1.5 disabled:opacity-40 transition-colors"
+                              >
+                                <Power className="w-3.5 h-3.5" />
+                                <span>Close now</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Manual Open/Closed Switch (decides when Auto-schedule is OFF) */}
+                          <div className="pt-3 border-t border-gray-100 dark:border-zinc-800 flex items-center justify-between gap-3">
+                            <div>
+                              <span className="font-bold text-xs text-gray-900 dark:text-white block">
+                                Manual Open / Closed Switch ({selectedMerchant.isOpen ? 'Open' : 'Closed'})
+                              </span>
+                              <span className="text-[11px] text-gray-500">
+                                {selectedMerchant.autoSchedule
+                                  ? 'Used when Auto-schedule is turned off.'
+                                  : 'Currently deciding store status (Auto-schedule is off).'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={handleToggleOpenClose}
+                              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                                selectedMerchant.isOpen
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-gray-200 dark:bg-zinc-700 text-gray-800 dark:text-zinc-200'
+                              }`}
+                            >
+                              <Power className="w-3.5 h-3.5" />
+                              <span>{selectedMerchant.isOpen ? 'Switch: Open' : 'Switch: Closed'}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Force Close (Admin Lock) Controls */}
                         <div className="p-4 rounded-2xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div>
                             <div className="font-bold text-xs text-amber-950 dark:text-amber-200 flex items-center gap-1.5">
                               <ShieldAlert className="w-4 h-4 text-amber-600" />
-                              <span>Admin Override Availability</span>
+                              <span>Delivio Admin Force Close</span>
                             </div>
                             <p className="text-[11px] text-amber-800/90 dark:text-amber-300 mt-0.5">
-                              {isForceClosed ? (
+                              {isLocked ? (
                                 <span>
-                                  Store is currently Force Closed until <strong>{eff.closedUntilDate ? formatInPlatformTz(eff.closedUntilDate, platformTimezone) : 'reopen'}</strong>.
+                                  Store has <code>adminLock = true</code> (<strong>Closed by Delivio</strong>) until an admin removes force close.
                                 </span>
                               ) : (
                                 <span>
-                                  Force close sets <code>closedUntil</code> to next scheduled opening (<strong>{nextOpening.displayString}</strong>) or <strong>2100-01-01</strong> if unscheduled.
+                                  Force close sets <code>adminLock = true</code> (&ldquo;Closed by Delivio&rdquo;) until removed by an admin.
                                 </span>
                               )}
                             </p>
                           </div>
 
-                          <div className="flex items-center gap-2">
-                            {isForceClosed ? (
+                          <div className="flex items-center gap-2 shrink-0">
+                            {isLocked ? (
                               <button
                                 type="button"
-                                onClick={() => handleReopenMerchant(selectedMerchant)}
+                                onClick={() => handleRemoveForceCloseMerchant(selectedMerchant)}
                                 className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-xs transition-colors"
                               >
                                 <Play className="w-3.5 h-3.5" />
-                                <span>Reopen</span>
+                                <span>Remove force close</span>
                               </button>
                             ) : (
                               <button
@@ -5972,7 +5865,7 @@ export const Merchants: React.FC = () => {
                           <span>Weekly Operating Hours & Auto-Schedule</span>
                         </div>
                         <p className="text-xs text-gray-500">
-                          Automatically opens and closes the store based on weekly time windows in {platformTimezone}.
+                          Automatically opens and closes the store based on weekly time windows in Asia/Manila.
                         </p>
                       </div>
 
@@ -6096,29 +5989,6 @@ export const Merchants: React.FC = () => {
                         );
                       })}
                     </div>
-                  </div>
-
-                  {/* Manual Open / Close Switch */}
-                  <div className="p-4 rounded-2xl bg-gray-50 dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 flex items-center justify-between">
-                    <div>
-                      <div className="font-bold text-sm text-gray-900 dark:text-white">
-                        Manual Open / Closed Override Switch
-                      </div>
-                      <p className="text-xs text-gray-500">
-                        When manually closed or autoSchedule is off, controls store availability.
-                      </p>
-                    </div>
-                    <button
-                      onClick={handleToggleOpenClose}
-                      className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors ${
-                        selectedMerchant.isOpen
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-gray-300 dark:bg-zinc-700 text-gray-800 dark:text-zinc-200'
-                      }`}
-                    >
-                      <Power className="w-4 h-4" />
-                      {selectedMerchant.isOpen ? 'Manual: Open' : 'Manual: Closed'}
-                    </button>
                   </div>
 
                   {/* Business Type Switch */}

@@ -1,6 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import type { AppServiceConfig, AppServiceId, AppServicePlacement } from '../../types';
-import { DEFAULT_APP_SERVICES } from '../../constants';
+import type {
+  AppServiceConfig,
+  AppServiceId,
+  AppServicePlacement,
+  ServiceLayoutConfig
+} from '../../types';
+import { DEFAULT_APP_SERVICES, DEFAULT_SERVICE_LAYOUT } from '../../constants';
 import {
   GripVertical,
   ArrowUp,
@@ -27,10 +32,19 @@ import {
 interface ServicesDesignerTabProps {
   services: AppServiceConfig[];
   onChange: (next: AppServiceConfig[]) => void;
+  serviceLayout: ServiceLayoutConfig;
+  onServiceLayoutChange: (next: ServiceLayoutConfig) => void;
   loading?: boolean;
   defaultServices?: AppServiceConfig[];
   lastUpdatedAt?: any;
 }
+
+export const normalizeServiceLayout = (
+  raw?: Partial<ServiceLayoutConfig> | null
+): ServiceLayoutConfig => ({
+  rows: raw?.rows === 2 ? 2 : 1,
+  perRow: raw?.perRow === 5 ? 5 : 4
+});
 
 const FIXED_SERVICE_IDS: AppServiceId[] = [
   'food',
@@ -122,6 +136,8 @@ const SERVICE_ACCENTS: Record<AppServiceId, string> = {
 export const ServicesDesignerTab: React.FC<ServicesDesignerTabProps> = ({
   services,
   onChange,
+  serviceLayout = DEFAULT_SERVICE_LAYOUT,
+  onServiceLayoutChange,
   loading = false
 }) => {
   const [draggedId, setDraggedId] = useState<AppServiceId | null>(null);
@@ -130,21 +146,29 @@ export const ServicesDesignerTab: React.FC<ServicesDesignerTabProps> = ({
   const [simulateHasLoanOffer, setSimulateHasLoanOffer] = useState(true);
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
 
+  const normalizedLayout = useMemo(
+    () => normalizeServiceLayout(serviceLayout),
+    [serviceLayout]
+  );
+  // Reserve 1 tile on the Home grid for the "More" button
+  const totalHomeTiles = normalizedLayout.rows * normalizedLayout.perRow;
+  const maxHomeServices = Math.max(1, totalHomeTiles - 1);
+
   const orderedServices = useMemo(() => {
     const copy = [...services];
     copy.sort((a, b) => a.order - b.order);
     return copy.map((s, idx) => ({ ...s, order: idx }));
   }, [services]);
 
-  // Compute home row slots (first 6 visible with placement === 'home')
+  // Compute home row slots (first maxHomeServices visible with placement === 'home')
   const { homeSlotIds, overflowHomeIds } = useMemo(() => {
     const homeVisible = orderedServices.filter((s) => s.visible && s.placement === 'home');
-    const firstSix = new Set(homeVisible.slice(0, 6).map((s) => s.id));
-    const overflow = new Set(homeVisible.slice(6).map((s) => s.id));
-    return { homeSlotIds: firstSix, overflowHomeIds: overflow };
-  }, [orderedServices]);
+    const firstSlots = new Set(homeVisible.slice(0, maxHomeServices).map((s) => s.id));
+    const overflow = new Set(homeVisible.slice(maxHomeServices).map((s) => s.id));
+    return { homeSlotIds: firstSlots, overflowHomeIds: overflow };
+  }, [orderedServices, maxHomeServices]);
 
-  // Customer App Preview lists (respecting simulateHasLoanOffer & 6-item Home cap)
+  // Customer App Preview lists (respecting simulateHasLoanOffer & rows × perRow Home cap)
   const previewModel = useMemo(() => {
     const visibleForCustomer = orderedServices.filter((s) => {
       if (!s.visible) return false;
@@ -153,13 +177,13 @@ export const ServicesDesignerTab: React.FC<ServicesDesignerTabProps> = ({
     });
 
     const homeEligible = visibleForCustomer.filter((s) => s.placement === 'home');
-    const homeRow = homeEligible.slice(0, 6);
-    const homeOverflow = homeEligible.slice(6);
+    const homeRow = homeEligible.slice(0, maxHomeServices);
+    const homeOverflow = homeEligible.slice(maxHomeServices);
     const morePlaced = visibleForCustomer.filter((s) => s.placement === 'more');
     const moreScreen = [...homeOverflow, ...morePlaced];
 
     return { homeRow, moreScreen };
-  }, [orderedServices, simulateHasLoanOffer]);
+  }, [orderedServices, simulateHasLoanOffer, maxHomeServices]);
 
   const updateService = (id: AppServiceId, patch: Partial<AppServiceConfig>) => {
     const next = orderedServices.map((s) => (s.id === id ? { ...s, ...patch } : s));
@@ -274,23 +298,32 @@ export const ServicesDesignerTab: React.FC<ServicesDesignerTabProps> = ({
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-extrabold uppercase tracking-wider text-gray-500 dark:text-zinc-400">
-              Home Row
+              Home ({normalizedLayout.rows} {normalizedLayout.rows === 1 ? 'row' : 'rows'} ×{' '}
+              {normalizedLayout.perRow})
             </span>
             <span className="text-[10px] font-semibold text-gray-400 tabular-nums">
-              {previewModel.homeRow.length}/6 slots + More
+              {previewModel.homeRow.length}/{maxHomeServices} + More
             </span>
           </div>
-          <div className="p-2.5 rounded-2xl bg-gray-50 dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 grid grid-cols-4 gap-2">
+          <div
+            className={`p-2.5 rounded-2xl bg-gray-50 dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 grid ${
+              normalizedLayout.perRow === 5 ? 'grid-cols-5 gap-1.5' : 'grid-cols-4 gap-2'
+            }`}
+          >
             {previewModel.homeRow.map((svc) => (
-              <div key={`prev-home-${svc.id}`} className="flex flex-col items-center text-center gap-1">
-                {renderTileIcon(svc, 'w-10 h-10')}
+              <div key={`prev-home-${svc.id}`} className="flex flex-col items-center text-center gap-1 min-w-0">
+                {renderTileIcon(svc, normalizedLayout.perRow === 5 ? 'w-9 h-9' : 'w-10 h-10')}
                 <span className="text-[10px] font-bold text-gray-800 dark:text-zinc-200 leading-tight line-clamp-1 w-full">
                   {svc.label.trim() || svc.id}
                 </span>
               </div>
             ))}
-            <div className="flex flex-col items-center text-center gap-1">
-              <div className="w-10 h-10 rounded-2xl border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-gray-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
+            <div className="flex flex-col items-center text-center gap-1 min-w-0">
+              <div
+                className={`${
+                  normalizedLayout.perRow === 5 ? 'w-9 h-9' : 'w-10 h-10'
+                } rounded-2xl border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-gray-600 dark:text-zinc-300 flex items-center justify-center shrink-0`}
+              >
                 <MoreHorizontal className="w-4 h-4" />
               </div>
               <span className="text-[10px] font-bold text-gray-600 dark:text-zinc-400 leading-tight">
@@ -317,13 +350,17 @@ export const ServicesDesignerTab: React.FC<ServicesDesignerTabProps> = ({
                 No extra services in More screen
               </div>
             ) : (
-              <div className="grid grid-cols-4 gap-2.5">
+              <div
+                className={`grid ${
+                  normalizedLayout.perRow === 5 ? 'grid-cols-5 gap-1.5' : 'grid-cols-4 gap-2.5'
+                }`}
+              >
                 {previewModel.moreScreen.map((svc) => (
                   <div
                     key={`prev-more-${svc.id}`}
-                    className="flex flex-col items-center text-center gap-1"
+                    className="flex flex-col items-center text-center gap-1 min-w-0"
                   >
-                    {renderTileIcon(svc, 'w-10 h-10')}
+                    {renderTileIcon(svc, normalizedLayout.perRow === 5 ? 'w-9 h-9' : 'w-10 h-10')}
                     <span className="text-[10px] font-bold text-gray-800 dark:text-zinc-200 leading-tight line-clamp-1 w-full">
                       {svc.label.trim() || svc.id}
                     </span>
@@ -359,17 +396,18 @@ export const ServicesDesignerTab: React.FC<ServicesDesignerTabProps> = ({
         </div>
         <div className="text-xs space-y-0.5">
           <p className="font-extrabold text-gray-900 dark:text-white">
-            Fixed 8 Customer Services · Home Row holds up to 6 tiles
+            Fixed 8 Customer Services · Home holds up to {maxHomeServices} service{' '}
+            {maxHomeServices === 1 ? 'tile' : 'tiles'} + More
           </p>
           <p className="text-gray-500 dark:text-zinc-400 leading-relaxed">
-            Drag rows to reorder. Only the first 6 visible services placed on{' '}
-            <span className="font-semibold text-gray-700 dark:text-zinc-200">Home</span> appear on the Home row — extras overflow to{' '}
+            Drag rows to reorder. Only the first {maxHomeServices} visible services placed on{' '}
+            <span className="font-semibold text-gray-700 dark:text-zinc-200">Home</span> appear in the Home grid ({normalizedLayout.rows} {normalizedLayout.rows === 1 ? 'row' : 'rows'} × {normalizedLayout.perRow} icons per row) — extras overflow to{' '}
             <span className="font-semibold text-gray-700 dark:text-zinc-200">More</span>. Loans stays hidden for any customer without an active loan offer.
           </p>
         </div>
       </div>
       <div className="flex items-center gap-3 text-xs font-semibold text-gray-500 dark:text-zinc-400 tabular-nums shrink-0">
-        <span>{homeSlotIds.size}/6 Home</span>
+        <span>{homeSlotIds.size}/{maxHomeServices} Home</span>
         <span>·</span>
         <span>{orderedServices.filter((s) => s.visible).length}/8 Shown</span>
       </div>
@@ -401,15 +439,101 @@ export const ServicesDesignerTab: React.FC<ServicesDesignerTabProps> = ({
 
     {/* Main Split Grid */}
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start min-w-0">
-      {/* Left: Fixed 8 Service Rows */}
-      <div className="lg:col-span-8 bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl overflow-hidden min-w-0">
-        <div className="px-4 py-2.5 border-b border-gray-100 dark:border-zinc-800 flex items-center justify-between text-[11px] font-semibold text-gray-500 dark:text-zinc-400">
-          <span className="flex items-center gap-1.5">
-            <Lock className="w-3.5 h-3.5 text-gray-400" />
-            <span>8 fixed platform services (cannot add or remove)</span>
-          </span>
-          <span className="hidden sm:inline">Stored at settings/appDesigner.services</span>
+      {/* Left: Home service layout card + Fixed 8 Service Rows */}
+      <div className="lg:col-span-8 space-y-4 min-w-0">
+        {/* Home service layout Card */}
+        <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-gray-100 dark:border-zinc-800">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                <LayoutGrid className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
+                  Home service layout
+                </h3>
+                <p className="text-[11px] text-gray-500 dark:text-zinc-400">
+                  Controls how service icons appear on the customer home screen (defaults to 1 row if unset).
+                </p>
+              </div>
+            </div>
+            <span className="text-[11px] font-mono text-gray-400 dark:text-zinc-500 shrink-0">
+              settings/appDesigner.serviceLayout
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* Rows segmented control */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-gray-700 dark:text-zinc-300">
+                Rows
+              </label>
+              <div
+                className="grid grid-cols-2 p-1 rounded-xl bg-gray-100 dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 gap-1"
+                role="group"
+                aria-label="Rows"
+              >
+                {([1, 2] as const).map((r) => {
+                  const active = normalizedLayout.rows === r;
+                  return (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => onServiceLayoutChange({ ...normalizedLayout, rows: r })}
+                      className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                        active
+                          ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-2xs ring-1 ring-amber-400/60'
+                          : 'text-gray-500 dark:text-zinc-400 hover:text-gray-800 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {r === 1 ? '1 row' : '2 rows'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Icons per row segmented control */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-gray-700 dark:text-zinc-300">
+                Icons per row
+              </label>
+              <div
+                className="grid grid-cols-2 p-1 rounded-xl bg-gray-100 dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 gap-1"
+                role="group"
+                aria-label="Icons per row"
+              >
+                {([4, 5] as const).map((p) => {
+                  const active = normalizedLayout.perRow === p;
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => onServiceLayoutChange({ ...normalizedLayout, perRow: p })}
+                      aria-label={`${p} icons per row`}
+                      className={`py-2 px-3 rounded-lg text-xs font-bold tabular-nums transition-all ${
+                        active
+                          ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-2xs ring-1 ring-amber-400/60'
+                          : 'text-gray-500 dark:text-zinc-400 hover:text-gray-800 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {p}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
         </div>
+
+        <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-2xl overflow-hidden min-w-0">
+          <div className="px-4 py-2.5 border-b border-gray-100 dark:border-zinc-800 flex items-center justify-between text-[11px] font-semibold text-gray-500 dark:text-zinc-400">
+            <span className="flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 text-gray-400" />
+              <span>8 fixed platform services (cannot add or remove)</span>
+            </span>
+            <span className="hidden sm:inline">Stored at settings/appDesigner.services</span>
+          </div>
 
         <div className="divide-y divide-gray-100 dark:divide-zinc-800">
           {orderedServices.map((svc, idx) => {
@@ -499,7 +623,7 @@ export const ServicesDesignerTab: React.FC<ServicesDesignerTabProps> = ({
                         )}
                         {isOverflow && (
                           <span className="font-semibold text-amber-700 dark:text-amber-400">
-                            Overflow · moves to More screen (Home holds first 6)
+                            Overflow · moves to More screen (Home holds first {maxHomeServices})
                           </span>
                         )}
                       </div>
@@ -590,6 +714,7 @@ export const ServicesDesignerTab: React.FC<ServicesDesignerTabProps> = ({
               </div>
             );
           })}
+          </div>
         </div>
       </div>
 
@@ -600,7 +725,9 @@ export const ServicesDesignerTab: React.FC<ServicesDesignerTabProps> = ({
             <Smartphone className="w-3.5 h-3.5 text-amber-500" />
             <span>Home & More Preview</span>
           </span>
-          <span className="text-[11px] text-gray-400">Max 6 on Home</span>
+          <span className="text-[11px] text-gray-400 tabular-nums">
+            {normalizedLayout.rows}×{normalizedLayout.perRow} ({maxHomeServices} + More)
+          </span>
         </div>
         {renderPhonePreview()}
       </div>
