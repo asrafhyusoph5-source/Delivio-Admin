@@ -56,6 +56,8 @@ const SERVICE_OPTIONS: { id: PlatformServiceKey; label: string }[] = [
   { id: 'pabili', label: 'Delivio Pabili' },
   { id: 'request_rider', label: 'Delivio Instant' },
   { id: 'taxi', label: 'Delivio Taxi' },
+  { id: 'flight', label: 'Delivio Flight' },
+  { id: 'loans', label: 'Delivio Loans' },
   { id: 'jobfair', label: 'Delivio Job Fair' }
 ];
 
@@ -245,7 +247,8 @@ export const ServiceAvailabilityCheckPanel: React.FC<ServiceAvailabilityCheckPan
       SERVICE_OPTIONS.find((s) => s.id === selectedService)?.label || selectedService;
     const isParcel = selectedService === 'parcel';
     const isTaxi = selectedService === 'taxi';
-    const isJobFair = selectedService === 'jobfair';
+    const isNonDeliveryService =
+      selectedService === 'jobfair' || selectedService === 'flight' || selectedService === 'loans';
     const activeVehicle = isParcel ? parcelVehicle : taxiVehicle;
 
     const rules: AvailabilityRuleResult[] = [];
@@ -483,9 +486,9 @@ export const ServiceAvailabilityCheckPanel: React.FC<ServiceAvailabilityCheckPan
     let ratesDetail = '';
     let ratesFail = '';
 
-    if (isJobFair) {
+    if (isNonDeliveryService) {
       ratesPass = true;
-      ratesDetail = 'Job Fair listings do not require delivery rates';
+      ratesDetail = `${svcLabel} does not require local delivery rates`;
     } else if (!rateDocExists || !rateDocData) {
       ratesFail = `No deliveryRates/${selectedCityId || '...'} document exists for this city.`;
     } else if (isSchema2) {

@@ -23,7 +23,8 @@ import {
   CreditCard,
   AlertTriangle,
   Gift,
-  Briefcase
+  Briefcase,
+  Landmark
 } from 'lucide-react';
 import { useBadgeCounts } from '../../context/BadgeCountsContext';
 import { useAuth } from '../../context/AuthContext';
@@ -50,7 +51,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     openTicketsCount,
     pendingRiderReportsCount,
     pendingSessionClaimsCount,
-    pendingJobsCount
+    pendingJobsCount,
+    pendingLoanAppsCount
   } = useBadgeCounts();
 
   const role = adminProfile?.adminRole || (adminProfile?.role === 'admin' ? 'admin' : 'support');
@@ -101,6 +103,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: pendingJobsCount > 0 ? pendingJobsCount : undefined,
       badgeColor: 'bg-amber-500'
     },
+    {
+      name: 'Loans',
+      path: '/loans',
+      icon: Landmark,
+      badge: pendingLoanAppsCount > 0 ? pendingLoanAppsCount : undefined,
+      badgeColor: 'bg-red-500'
+    },
     { name: 'Inbox', path: '/inbox', icon: Mail },
     { name: 'Chats', path: '/chats', icon: MessageSquare },
     {
@@ -138,6 +147,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       '/categories',
       '/offers',
       '/job-fair',
+      '/loans',
       '/inbox',
       '/chats',
       '/support',
@@ -148,7 +158,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       '/settings'
     ],
     support: ['/', '/map', '/orders', '/inbox', '/chats', '/support', '/rider-reports', '/flags'],
-    finance: ['/', '/wallet-transfers', '/merchants', '/riders', '/reports', '/pos-sales']
+    finance: ['/', '/wallet-transfers', '/loans', '/merchants', '/riders', '/reports', '/pos-sales']
   };
 
   const visibleNavItems = navItems.filter((item) => {

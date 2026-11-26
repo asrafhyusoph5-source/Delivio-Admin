@@ -47,7 +47,7 @@ export interface UserAddress {
 }
 
 export type OrderServiceType = 'food' | 'convenience' | 'parcel' | 'pabili' | 'request_rider' | 'taxi';
-export type PlatformServiceKey = OrderServiceType | 'jobfair';
+export type PlatformServiceKey = OrderServiceType | 'jobfair' | 'flight' | 'loans';
 
 export type OrderStatus =
   | 'Placed Order'
@@ -418,8 +418,30 @@ export interface MainCategoriesDoc {
 
 export type ConvenienceColumnsCount = 1 | 2 | 3;
 
+export type AppServiceId =
+  | 'food'
+  | 'convenience'
+  | 'parcel'
+  | 'pabili'
+  | 'taxi'
+  | 'flight'
+  | 'loans'
+  | 'jobfair';
+
+export type AppServicePlacement = 'home' | 'more';
+
+export interface AppServiceConfig {
+  id: AppServiceId;
+  label: string;
+  iconUrl: string;
+  visible: boolean;
+  placement: AppServicePlacement;
+  order: number;
+}
+
 export interface AppDesignerSettings {
   convenienceColumns: ConvenienceColumnsCount;
+  services?: AppServiceConfig[];
   updatedAt?: any;
   updatedBy?: string;
 }
@@ -1655,6 +1677,96 @@ export interface JobFairSettings {
   autoCloseExpired: boolean;
   bannedWords: string[];
   privacyNotice: string;
+  updatedAt?: any;
+  updatedBy?: string;
+}
+
+export interface LoanRulesSettings {
+  minPurchaseAmount: number;
+  minCompletedOrders: number;
+  maxCancellations: number;
+  defaultMaxAmount: number;
+  defaultTerms: number[];
+  defaultInterestNote: string;
+  manualReleaseNote: string;
+  updatedAt?: any;
+  updatedBy?: string;
+}
+
+export interface LoanOffer {
+  id: string; // customer uid
+  customerId: string;
+  customerName?: string;
+  customerPhone?: string;
+  enabled: boolean;
+  maxAmount: number;
+  terms: number[];
+  interestNote: string;
+  reapplyAfter?: any;
+  createdAt?: any;
+  updatedAt?: any;
+  updatedBy?: string;
+}
+
+export type LoanApplicationStatus =
+  | 'pending'
+  | 'submitted'
+  | 'approved'
+  | 'declined'
+  | 'accepted'
+  | 'disbursed'
+  | 'cancelled';
+
+export interface LoanApplication {
+  id: string;
+  customerId: string;
+  customerName: string;
+  customerPhone?: string;
+  customerEmail?: string;
+  requestedAmount: number;
+  preferredTermMonths?: number;
+  purpose?: string;
+  employmentInfo?: string;
+  monthlyIncome?: number | null;
+  address?: string;
+  idType?: string;
+  idNumber?: string;
+  notes?: string;
+  status: LoanApplicationStatus | string;
+  approvedAmount?: number | null;
+  termsOffered?: number[];
+  interestNote?: string;
+  adminNote?: string;
+  declineReason?: string;
+  reapplyAfter?: any;
+  acceptedAmount?: number | null;
+  acceptedTermMonths?: number | null;
+  loanId?: string | null;
+  reviewedAt?: any;
+  reviewedBy?: string;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export type LoanRecordStatus = 'active' | 'paid' | 'overdue';
+
+export interface LoanRecord {
+  id: string;
+  applicationId?: string | null;
+  customerId: string;
+  customerName: string;
+  customerPhone?: string;
+  amount: number;
+  termMonths: number;
+  interestNote?: string;
+  status: LoanRecordStatus;
+  disbursementNote?: string;
+  referenceNumber?: string;
+  disbursedAt?: any;
+  dueAt?: any;
+  paidAt?: any;
+  createdAt?: any;
+  createdBy?: string;
   updatedAt?: any;
   updatedBy?: string;
 }

@@ -21,10 +21,15 @@ import type {
   Merchant,
   ConvenienceColumnsCount,
   AppDesignerSettings,
+  AppServiceConfig,
   ReceiptDesignConfig,
   CheckoutSettings
 } from '../types';
-import { DEFAULT_RECEIPT_CONFIG, DEFAULT_CHECKOUT_SETTINGS } from '../constants';
+import {
+  DEFAULT_RECEIPT_CONFIG,
+  DEFAULT_CHECKOUT_SETTINGS,
+  DEFAULT_APP_SERVICES
+} from '../constants';
 import {
   DEFAULT_FOOD_CATEGORIES,
   DEFAULT_CONVENIENCE_CATEGORIES,
@@ -39,6 +44,10 @@ import {
 import { ConfirmationModal } from '../components/common/ConfirmationModal';
 import { ReceiptDesignerTab } from '../components/settings/ReceiptDesignerTab';
 import { CheckoutMustTryTab } from '../components/settings/CheckoutMustTryTab';
+import {
+  ServicesDesignerTab,
+  normalizeAppServices
+} from '../components/designer/ServicesDesignerTab';
 import { BannersPromos } from './BannersPromos';
 import {
   Utensils,
@@ -67,10 +76,11 @@ import {
   Printer,
   Eye,
   Ticket,
-  Sparkles
+  Sparkles,
+  Layers
 } from 'lucide-react';
 
-type DesignerTab = 'categories' | 'layout' | 'receipts' | 'banners' | 'checkout';
+type DesignerTab = 'categories' | 'layout' | 'services' | 'receipts' | 'banners' | 'checkout';
 type GroupKey = 'food' | 'convenience';
 type ImageStatus = 'loading' | 'ok' | 'error';
 
@@ -270,7 +280,7 @@ export const CuisinesCategories: React.FC = () => {
   const { pendingPromoRequestsCount } = useBadgeCounts();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const validDesignerTabs: DesignerTab[] = ['categories', 'layout', 'receipts', 'banners', 'checkout'];
+  const validDesignerTabs: DesignerTab[] = ['categories', 'layout', 'services', 'receipts', 'banners', 'checkout'];
   const initialTabParam = searchParams.get('tab') as DesignerTab | null;
   const [activeTab, setActiveTab] = useState<DesignerTab>(
     initialTabParam && validDesignerTabs.includes(initialTabParam) ? initialTabParam : 'categories'
@@ -294,10 +304,16 @@ export const CuisinesCategories: React.FC = () => {
   const [persistedDoc, setPersistedDoc] = useState<MainCategoriesDoc | null>(null);
   const [categorySearch, setCategorySearch] = useState('');
 
-  // App layout state (settings/appDesigner)
+  // App layout & services state (settings/appDesigner)
   const [convenienceColumns, setConvenienceColumns] = useState<ConvenienceColumnsCount>(2);
   const [persistedColumns, setPersistedColumns] = useState<ConvenienceColumnsCount>(2);
   const [layoutUpdatedAt, setLayoutUpdatedAt] = useState<any>(null);
+  const [appServices, setAppServices] = useState<AppServiceConfig[]>(() =>
+    normalizeAppServices(DEFAULT_APP_SERVICES)
+  );
+  const [persistedAppServices, setPersistedAppServices] = useState<AppServiceConfig[]>(() =>
+    normalizeAppServices(DEFAULT_APP_SERVICES)
+  );
 
   // Receipt design state (settings/receipt)
   const [receiptConfig, setReceiptConfig] = useState<ReceiptDesignConfig>(() =>
@@ -381,14 +397,19 @@ export const CuisinesCategories: React.FC = () => {
 
         let initialCols: ConvenienceColumnsCount = 2;
         let initialLayoutUpdatedAt: any = null;
+        let initialServices: AppServiceConfig[] = normalizeAppServices(DEFAULT_APP_SERVICES);
         if (designerSnap.exists()) {
           const dData = designerSnap.data();
           initialCols = parseConvenienceColumns(dData.convenienceColumns);
           initialLayoutUpdatedAt = dData.updatedAt || null;
+          if (Array.isArray(dData.services)) {
+            initialServices = normalizeAppServices(dData.services, DEFAULT_APP_SERVICES);
+          }
         } else {
           const localNow = Timestamp.now();
           const initialDesigner: AppDesignerSettings = {
             convenienceColumns: 2,
+            services: initialServices,
             updatedAt: getServerTs(),
             updatedBy: actor
           };
@@ -398,6 +419,8 @@ export const CuisinesCategories: React.FC = () => {
         setConvenienceColumns(initialCols);
         setPersistedColumns(initialCols);
         setLayoutUpdatedAt(initialLayoutUpdatedAt);
+        setAppServices(initialServices);
+        setPersistedAppServices(normalizeAppServices(initialServices));
 
         const initialReceipt = receiptSnap.exists()
           ? normalizeReceiptConfig(receiptSnap.data() as Partial<ReceiptDesignConfig>)
@@ -484,6 +507,13 @@ export const CuisinesCategories: React.FC = () => {
 
   const hasLayoutChanges = convenienceColumns !== persistedColumns;
 
+  const hasServicesChanges = useMemo(() => {
+    return (
+      JSON.stringify(normalizeAppServices(appServices)) !==
+      JSON.stringify(normalizeAppServices(persistedAppServices))
+    );
+  }, [appServices, persistedAppServices]);
+
   const hasReceiptChanges = useMemo(() => {
     return JSON.stringify(receiptConfig) !== JSON.stringify(persistedReceiptConfig);
   }, [receiptConfig, persistedReceiptConfig]);
@@ -500,6 +530,8 @@ export const CuisinesCategories: React.FC = () => {
       ? hasCategoryChanges
       : activeTab === 'layout'
       ? hasLayoutChanges
+      : activeTab === 'services'
+      ? hasServicesChanges
       : activeTab === 'receipts'
       ? hasReceiptChanges
       : activeTab === 'checkout'
@@ -763,6 +795,13 @@ export const CuisinesCategories: React.FC = () => {
       return;
     }
 
+    if (activeTab === 'services') {
+      setAppServices(normalizeAppServices(persistedAppServices));
+      setSavedBanner(false);
+      showSuccess('Discarded unsaved Services changes.');
+      return;
+    }
+
     if (activeTab === 'checkout') {
       setCheckoutSettings({ mustTry: { ...persistedCheckoutSettings.mustTry } });
       setSavedBanner(false);
@@ -782,6 +821,13 @@ export const CuisinesCategories: React.FC = () => {
       setConvenienceColumns(2);
       setResetModalOpen(false);
       showSuccess('Reset Shop layout to 2 columns (default). Click Save to apply.');
+      return;
+    }
+
+    if (activeTab === 'services') {
+      setAppServices(normalizeAppServices(DEFAULT_APP_SERVICES));
+      setResetModalOpen(false);
+      showSuccess('Reset Services to defaults. Click Save to apply.');
       return;
     }
 
@@ -838,6 +884,20 @@ export const CuisinesCategories: React.FC = () => {
             showError(`Category "${clean}" (${groupName}) must have an https:// image URL.`);
             return;
           }
+        }
+      }
+    }
+
+    if (activeTab === 'services') {
+      for (const svc of appServices) {
+        if (!svc.label.trim()) {
+          showError(`Service "${svc.id}" must have a display name.`);
+          return;
+        }
+        const trimmedUrl = svc.iconUrl.trim();
+        if (trimmedUrl && !trimmedUrl.startsWith('https://') && !trimmedUrl.startsWith('http://')) {
+          showError(`Icon URL for "${svc.label}" must start with https:// or be blank.`);
+          return;
         }
       }
     }
@@ -1021,6 +1081,44 @@ export const CuisinesCategories: React.FC = () => {
         setLayoutUpdatedAt(localNow);
         setSavedBanner(true);
         showSuccess('Saved Shop layout!');
+        return;
+      }
+
+      if (activeTab === 'services') {
+        const cleanServices = normalizeAppServices(
+          appServices.map((s, idx) => ({
+            ...s,
+            label: s.label.trim() || s.id,
+            iconUrl: s.iconUrl.trim(),
+            order: idx
+          }))
+        );
+        await setDoc(
+          doc(db, 'settings', 'appDesigner'),
+          {
+            services: cleanServices,
+            updatedAt: now,
+            updatedBy
+          },
+          { merge: true }
+        );
+        await logAuditEvent({
+          adminId: adminProfile?.uid || 'admin',
+          adminName: adminProfile?.name || 'Administrator',
+          adminEmail: adminProfile?.email,
+          action: 'UPDATE_APP_DESIGNER_SERVICES',
+          entityType: 'settings',
+          entityId: 'appDesigner',
+          details: `Updated customer app services (${cleanServices
+            .filter((s) => s.visible)
+            .map((s) => `${s.label}:${s.placement}`)
+            .join(', ')})`
+        });
+        setAppServices(cleanServices);
+        setPersistedAppServices(normalizeAppServices(cleanServices));
+        setLayoutUpdatedAt(localNow);
+        setSavedBanner(true);
+        showSuccess('Saved customer app Services!');
         return;
       }
 
@@ -1311,6 +1409,26 @@ export const CuisinesCategories: React.FC = () => {
               {persistedColumns} col
             </span>
             {hasLayoutChanges && (
+              <span
+                className="w-2 h-2 rounded-full bg-amber-500 shrink-0"
+                title="Unsaved changes"
+                aria-label="Unsaved changes"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleRequestTabSwitch('services')}
+            className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+              activeTab === 'services'
+                ? 'bg-gray-900 text-white dark:bg-amber-400 dark:text-black shadow-xs'
+                : 'text-gray-600 dark:text-zinc-400 hover:bg-gray-200/60 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Services</span>
+            {hasServicesChanges && (
               <span
                 className="w-2 h-2 rounded-full bg-amber-500 shrink-0"
                 title="Unsaved changes"
@@ -2051,6 +2169,18 @@ export const CuisinesCategories: React.FC = () => {
             </div>
           </div>
         </div>
+      ) : activeTab === 'services' ? (
+        /* ======================== SERVICES TAB ======================== */
+        <ServicesDesignerTab
+          services={appServices}
+          onChange={(next) => {
+            setAppServices(next);
+            setSavedBanner(false);
+          }}
+          loading={loading}
+          defaultServices={DEFAULT_APP_SERVICES}
+          lastUpdatedAt={layoutUpdatedAt}
+        />
       ) : activeTab === 'receipts' ? (
         /* ======================== RECEIPTS TAB ======================== */
         <ReceiptDesignerTab
@@ -2225,6 +2355,8 @@ export const CuisinesCategories: React.FC = () => {
           title={
             activeTab === 'layout'
               ? 'Reset Shop layout to 2 columns?'
+              : activeTab === 'services'
+              ? 'Reset Services to defaults?'
               : activeTab === 'receipts'
               ? 'Reset receipt design to defaults?'
               : activeTab === 'checkout'
@@ -2234,6 +2366,8 @@ export const CuisinesCategories: React.FC = () => {
           message={
             activeTab === 'layout'
               ? 'This sets Delivio Mart convenience shop grid back to the recommended 2 columns. Click Save afterward to apply to Firestore.'
+              : activeTab === 'services'
+              ? 'This restores the default order, visibility, Home/More placement, and names for all 8 services. Click Save afterward to apply to Firestore.'
               : activeTab === 'receipts'
               ? 'This restores the default thermal receipt header, footer, visibility toggles, and copy labels. Click Save afterward to apply to Firestore.'
               : activeTab === 'checkout'
@@ -2266,6 +2400,8 @@ export const CuisinesCategories: React.FC = () => {
               ? 'Categories'
               : activeTab === 'layout'
               ? 'Shop layout'
+              : activeTab === 'services'
+              ? 'Services'
               : activeTab === 'checkout'
               ? 'Checkout (Must Try!)'
               : 'Receipts'

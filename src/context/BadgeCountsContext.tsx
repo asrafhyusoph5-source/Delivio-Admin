@@ -17,6 +17,7 @@ interface BadgeCountsContextType {
   pendingRiderReportsCount: number;
   pendingSessionClaimsCount: number;
   pendingJobsCount: number;
+  pendingLoanAppsCount: number;
   recentUnreadNotifications: AdminNotification[];
 }
 
@@ -37,6 +38,7 @@ export const BadgeCountsProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [pendingRiderReportsCount, setPendingRiderReportsCount] = useState(0);
   const [pendingSessionClaimsCount, setPendingSessionClaimsCount] = useState(0);
   const [pendingJobsCount, setPendingJobsCount] = useState(0);
+  const [pendingLoanAppsCount, setPendingLoanAppsCount] = useState(0);
   const [recentUnreadNotifications, setRecentUnreadNotifications] = useState<AdminNotification[]>([]);
 
   useEffect(() => {
@@ -208,6 +210,26 @@ export const BadgeCountsProvider: React.FC<{ children: React.ReactNode }> = ({ c
       (err) => console.error('Error listening to pending jobs:', err)
     );
 
+    // 12. Pending Loan Applications (admin & finance only)
+    const adminRole = adminProfile.adminRole || (adminProfile.role === 'admin' ? 'admin' : 'support');
+    let unsubLoanApps: (() => void) | null = null;
+    if (adminRole === 'admin' || adminRole === 'finance' || adminProfile.role === 'admin') {
+      unsubLoanApps = onSnapshot(
+        collection(db, 'loanApplications'),
+        (snap) => {
+          let count = 0;
+          snap.forEach((d) => {
+            const st = String(d.data()?.status || '').toLowerCase();
+            if (st === 'pending' || st === 'submitted') count += 1;
+          });
+          setPendingLoanAppsCount(count);
+        },
+        (err) => console.error('Error listening to loanApplications:', err)
+      );
+    } else {
+      setPendingLoanAppsCount(0);
+    }
+
     return () => {
       unsubMerchantApps();
       unsubRiderApps();
@@ -220,6 +242,7 @@ export const BadgeCountsProvider: React.FC<{ children: React.ReactNode }> = ({ c
       unsubOrderReports();
       unsubSessionClaims();
       unsubPendingJobs();
+      if (unsubLoanApps) unsubLoanApps();
     };
   }, [currentUser, adminProfile]);
 
@@ -239,6 +262,7 @@ export const BadgeCountsProvider: React.FC<{ children: React.ReactNode }> = ({ c
         pendingRiderReportsCount,
         pendingSessionClaimsCount,
         pendingJobsCount,
+        pendingLoanAppsCount,
         recentUnreadNotifications
       }}
     >

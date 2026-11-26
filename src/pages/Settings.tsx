@@ -193,7 +193,9 @@ export const Settings: React.FC = () => {
     pabili: true,
     request_rider: true,
     taxi: true,
-    jobfair: true
+    jobfair: true,
+    flight: true,
+    loans: true
   });
 
   const [platformTaxiVehicles, setPlatformTaxiVehicles] = useState<Record<VehicleType, boolean>>({
@@ -432,7 +434,9 @@ export const Settings: React.FC = () => {
               pabili: dt.services.pabili !== false,
               request_rider: dt.services.request_rider !== false,
               taxi: dt.services.taxi !== false,
-              jobfair: dt.services.jobfair !== false
+              jobfair: dt.services.jobfair !== false,
+              flight: dt.services.flight !== false,
+              loans: dt.services.loans !== false
             });
           }
 
@@ -1537,7 +1541,9 @@ export const Settings: React.FC = () => {
         pabili: existingData.services?.pabili ?? true,
         request_rider: existingData.services?.request_rider ?? true,
         taxi: existingData.services?.taxi ?? true,
-        jobfair: existingData.services?.jobfair ?? true
+        jobfair: existingData.services?.jobfair ?? true,
+        flight: existingData.services?.flight ?? true,
+        loans: existingData.services?.loans ?? true
       };
 
       const mergedTaxiVehicles = {
@@ -1705,7 +1711,9 @@ export const Settings: React.FC = () => {
             pabili: true,
             request_rider: true,
             taxi: true,
-            jobfair: true
+            jobfair: true,
+            flight: true,
+            loans: true
           },
           taxiVehicles: {
             motorcycle: true,
@@ -3545,6 +3553,8 @@ export const Settings: React.FC = () => {
               { id: 'pabili' as PlatformServiceKey, label: 'Delivio Pabili', subtitle: 'Pabili Service', desc: 'Custom buy errands' },
               { id: 'request_rider' as PlatformServiceKey, label: 'Delivio Instant', subtitle: 'Request a Rider (merchant button)', desc: 'Point-to-point dedicated driver' },
               { id: 'taxi' as PlatformServiceKey, label: 'Delivio Taxi', subtitle: 'Taxi Service', desc: 'Passenger ride-hailing & transit' },
+              { id: 'flight' as PlatformServiceKey, label: 'Delivio Flight', subtitle: 'Flights & Travel', desc: 'Domestic & international flight bookings' },
+              { id: 'loans' as PlatformServiceKey, label: 'Delivio Loans', subtitle: 'Customer Credit', desc: 'Offer-based customer loans' },
               { id: 'jobfair' as PlatformServiceKey, label: 'Delivio Job Fair', subtitle: 'Jobs & Hiring', desc: 'Local & global job listings' }
             ].map((svc) => {
               const isEnabled = platformServices[svc.id] !== false;

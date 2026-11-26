@@ -36,7 +36,9 @@ import {
   Package,
   Bike,
   Zap,
-  Briefcase
+  Briefcase,
+  Plane,
+  Landmark
 } from 'lucide-react';
 import { ConfirmationModal } from '../components/common/ConfirmationModal';
 
@@ -100,6 +102,20 @@ export const CITY_SERVICES_LIST: CityServiceConfig[] = [
     subtitle: 'Jobs & Hiring',
     description: 'Local & global job listings',
     icon: Briefcase
+  },
+  {
+    id: 'flight',
+    label: 'Delivio Flight',
+    subtitle: 'Flights & Travel',
+    description: 'Domestic & international flight bookings',
+    icon: Plane
+  },
+  {
+    id: 'loans',
+    label: 'Delivio Loans',
+    subtitle: 'Customer Credit',
+    description: 'Offer-based customer loans',
+    icon: Landmark
   }
 ];
 
@@ -134,7 +150,9 @@ export const CityServicesMatrix: React.FC<CityServicesMatrixProps> = ({
     pabili: true,
     request_rider: true,
     taxi: true,
-    jobfair: true
+    jobfair: true,
+    flight: true,
+    loans: true
   });
   const [loadingPlatform, setLoadingPlatform] = useState(true);
 
@@ -169,7 +187,9 @@ export const CityServicesMatrix: React.FC<CityServicesMatrixProps> = ({
             pabili: dt.services.pabili !== false,
             request_rider: dt.services.request_rider !== false,
             taxi: dt.services.taxi !== false,
-            jobfair: dt.services.jobfair !== false
+            jobfair: dt.services.jobfair !== false,
+            flight: dt.services.flight !== false,
+            loans: dt.services.loans !== false
           });
         }
       }
@@ -234,7 +254,7 @@ export const CityServicesMatrix: React.FC<CityServicesMatrixProps> = ({
 
       // 2. Fetch active drivers in this city (only for dispatch/delivery services)
       const activeCityRiders: Rider[] = [];
-      if (service.id !== 'jobfair') {
+      if (service.id !== 'jobfair' && service.id !== 'flight' && service.id !== 'loans') {
         const orderSvcId = service.id as OrderServiceType;
         const ridersSnap = await getDocs(collection(db, 'riders'));
         ridersSnap.forEach((docSnap) => {

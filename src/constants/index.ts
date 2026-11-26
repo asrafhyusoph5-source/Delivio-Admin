@@ -7,7 +7,9 @@ import {
   JobFairSettings,
   JobWorkType,
   JobSalaryPeriod,
-  JobApplicationStatus
+  JobApplicationStatus,
+  LoanRulesSettings,
+  AppServiceConfig
 } from '../types';
 
 export type VehicleType = 'motorcycle' | 'tricycle' | 'car4' | 'car8';
@@ -338,6 +340,25 @@ export const DEFAULT_JOB_FAIR_SETTINGS: JobFairSettings = {
     'Your application details (name, contact information, resume, and message) are shared only with the hiring employer or shop for recruitment purposes.'
 };
 
+export const LOAN_TERM_OPTIONS: number[] = [1, 3, 6, 12];
 
+export const DEFAULT_LOAN_RULES: LoanRulesSettings = {
+  minPurchaseAmount: 5000,
+  minCompletedOrders: 60,
+  maxCancellations: 3,
+  defaultMaxAmount: 5000,
+  defaultTerms: [1, 3, 6, 12],
+  defaultInterestNote: '2% monthly add-on. Funds are released manually after verification.',
+  manualReleaseNote: 'Funds are released manually for now'
+};
 
-
+export const DEFAULT_APP_SERVICES: AppServiceConfig[] = [
+  { id: 'food', label: 'Food', iconUrl: '', visible: true, placement: 'home', order: 0 },
+  { id: 'convenience', label: 'Convenience', iconUrl: '', visible: true, placement: 'home', order: 1 },
+  { id: 'parcel', label: 'Parcel', iconUrl: '', visible: true, placement: 'home', order: 2 },
+  { id: 'pabili', label: 'Pabili', iconUrl: '', visible: true, placement: 'home', order: 3 },
+  { id: 'taxi', label: 'Taxi', iconUrl: '', visible: true, placement: 'home', order: 4 },
+  { id: 'flight', label: 'Flight', iconUrl: '', visible: true, placement: 'home', order: 5 },
+  { id: 'loans', label: 'Loans', iconUrl: '', visible: true, placement: 'more', order: 6 },
+  { id: 'jobfair', label: 'Job Fair', iconUrl: '', visible: true, placement: 'more', order: 7 }
+];
