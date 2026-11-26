@@ -24,6 +24,7 @@ import {
 interface CheckoutMustTryTabProps {
   checkoutSettings: CheckoutSettings;
   onSettingsChange: (settings: CheckoutSettings) => void;
+  onSaved?: (saved: CheckoutSettings) => void;
   loading: boolean;
 }
 
@@ -36,6 +37,7 @@ const DESCRIPTION_SUGGESTIONS = [
 export const CheckoutMustTryTab: React.FC<CheckoutMustTryTabProps> = ({
   checkoutSettings,
   onSettingsChange,
+  onSaved,
   loading
 }) => {
   const { adminProfile } = useAuth();
@@ -83,6 +85,9 @@ export const CheckoutMustTryTab: React.FC<CheckoutMustTryTabProps> = ({
         details: `Updated checkout Must Try recommendations (enabled: ${payload.mustTry.enabled}, maxItems: ${payload.mustTry.maxItems})`
       });
 
+      onSaved?.({
+        mustTry: payload.mustTry
+      });
       showSuccess('Checkout Must Try settings saved successfully!');
     } catch (err: any) {
       showError(err);

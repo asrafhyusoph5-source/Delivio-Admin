@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import L from 'leaflet';
 import {
   db,
@@ -242,6 +243,7 @@ export const DeliveryRates: React.FC = () => {
   const { cities, refreshCities } = useCity();
   const { adminProfile } = useAuth();
   const { showSuccess, showError } = useToast();
+  const [searchParams] = useSearchParams();
 
   // Active city & rate doc state
   const [activeCityId, setActiveCityId] = useState<string>('');
@@ -353,15 +355,24 @@ export const DeliveryRates: React.FC = () => {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [ratesDirty, commissionDirty]);
 
-  // Auto-select first city
+  // Auto-select city from ?city= param or first city
   useEffect(() => {
-    if (cities.length && !activeCityId) {
+    if (!cities.length) return;
+    const urlCity = searchParams.get('city');
+    if (urlCity && cities.some((c) => c.id === urlCity)) {
+      if (!activeCityId || activeCityId !== urlCity) {
+        setActiveCityId(urlCity);
+        setSimCityId(urlCity);
+      }
+      return;
+    }
+    if (!activeCityId) {
       setActiveCityId(cities[0].id);
     }
-    if (cities.length && !simCityId) {
+    if (!simCityId) {
       setSimCityId(cities[0].id);
     }
-  }, [cities, activeCityId, simCityId]);
+  }, [cities, searchParams]);
 
   // Load settings/commission, settings/dispatch, settings/platform
   useEffect(() => {
@@ -1731,26 +1742,80 @@ export const DeliveryRates: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setParcelSubTab('motorcycle')}
-                          className={`py-2 px-3 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center gap-2 ${
+                          className={`py-2 px-3 rounded-lg text-xs font-extrabold transition-all flex items-center justify-between gap-2 ${
                             parcelSubTab === 'motorcycle'
                               ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-xs border border-amber-300 dark:border-amber-700'
                               : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-white'
                           }`}
                         >
-                          <Bike className="w-4 h-4 text-amber-500 shrink-0" />
-                          <span>Motorcycle</span>
+                          <span className="flex items-center gap-2">
+                            <Bike className="w-4 h-4 text-amber-500 shrink-0" />
+                            <span>Motorcycle</span>
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-black shrink-0 ${
+                              ratesDraft.parcel.motorcycle.active !== false
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                : 'bg-gray-200 text-gray-600 dark:bg-zinc-700 dark:text-zinc-300'
+                            }`}
+                          >
+                            {ratesDraft.parcel.motorcycle.active !== false ? 'ON' : 'OFF'}
+                          </span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setParcelSubTab('sedan')}
-                          className={`py-2 px-3 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center gap-2 ${
+                          className={`py-2 px-3 rounded-lg text-xs font-extrabold transition-all flex items-center justify-between gap-2 ${
                             parcelSubTab === 'sedan'
                               ? 'bg-white dark:bg-zinc-900 text-gray-900 dark:text-white shadow-xs border border-amber-300 dark:border-amber-700'
                               : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-white'
                           }`}
                         >
-                          <Car className="w-4 h-4 text-blue-500 shrink-0" />
-                          <span>Sedan (4 and 8 wheel cars)</span>
+                          <span className="flex items-center gap-2">
+                            <Car className="w-4 h-4 text-blue-500 shrink-0" />
+                            <span>Sedan (4 and 8 wheel cars)</span>
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-black shrink-0 ${
+                              ratesDraft.parcel.sedan.active !== false
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                : 'bg-gray-200 text-gray-600 dark:bg-zinc-700 dark:text-zinc-300'
+                            }`}
+                          >
+                            {ratesDraft.parcel.sedan.active !== false ? 'ON' : 'OFF'}
+                          </span>
+                        </button>
+                      </div>
+
+                      {/* Parcel Active in this city toggle */}
+                      <div className="p-3.5 rounded-xl bg-gray-50 dark:bg-zinc-950/60 border border-gray-200 dark:border-zinc-800 flex items-center justify-between gap-3">
+                        <div>
+                          <span className="text-xs font-extrabold text-gray-900 dark:text-white block">
+                            Active in this city ({parcelSubTab === 'motorcycle' ? 'Motorcycle' : 'Sedan'})
+                          </span>
+                          <span className="text-[11px] text-gray-500 dark:text-zinc-400">
+                            Allow customers in {activeCityName} to book Parcel delivery with this vehicle.
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={pDraft.active !== false}
+                          onClick={() =>
+                            updateParcelDraft(parcelSubTab, (prev) => ({
+                              ...prev,
+                              active: !(prev.active !== false)
+                            }))
+                          }
+                          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                            pDraft.active !== false ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-zinc-700'
+                          }`}
+                        >
+                          <span
+                            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition ${
+                              pDraft.active !== false ? 'translate-x-5' : 'translate-x-0'
+                            }`}
+                          />
                         </button>
                       </div>
 

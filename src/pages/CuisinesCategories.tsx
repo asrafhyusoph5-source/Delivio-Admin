@@ -21,9 +21,10 @@ import type {
   Merchant,
   ConvenienceColumnsCount,
   AppDesignerSettings,
-  ReceiptDesignConfig
+  ReceiptDesignConfig,
+  CheckoutSettings
 } from '../types';
-import { DEFAULT_RECEIPT_CONFIG } from '../constants';
+import { DEFAULT_RECEIPT_CONFIG, DEFAULT_CHECKOUT_SETTINGS } from '../constants';
 import {
   DEFAULT_FOOD_CATEGORIES,
   DEFAULT_CONVENIENCE_CATEGORIES,
@@ -37,6 +38,7 @@ import {
 } from '../utils/mainCategories';
 import { ConfirmationModal } from '../components/common/ConfirmationModal';
 import { ReceiptDesignerTab } from '../components/settings/ReceiptDesignerTab';
+import { CheckoutMustTryTab } from '../components/settings/CheckoutMustTryTab';
 import { BannersPromos } from './BannersPromos';
 import {
   Utensils,
@@ -64,10 +66,11 @@ import {
   Pencil,
   Printer,
   Eye,
-  Ticket
+  Ticket,
+  Sparkles
 } from 'lucide-react';
 
-type DesignerTab = 'categories' | 'layout' | 'receipts' | 'banners';
+type DesignerTab = 'categories' | 'layout' | 'receipts' | 'banners' | 'checkout';
 type GroupKey = 'food' | 'convenience';
 type ImageStatus = 'loading' | 'ok' | 'error';
 
@@ -267,7 +270,7 @@ export const CuisinesCategories: React.FC = () => {
   const { pendingPromoRequestsCount } = useBadgeCounts();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const validDesignerTabs: DesignerTab[] = ['categories', 'layout', 'receipts', 'banners'];
+  const validDesignerTabs: DesignerTab[] = ['categories', 'layout', 'receipts', 'banners', 'checkout'];
   const initialTabParam = searchParams.get('tab') as DesignerTab | null;
   const [activeTab, setActiveTab] = useState<DesignerTab>(
     initialTabParam && validDesignerTabs.includes(initialTabParam) ? initialTabParam : 'categories'
@@ -304,6 +307,14 @@ export const CuisinesCategories: React.FC = () => {
     normalizeReceiptConfig(DEFAULT_RECEIPT_CONFIG)
   );
   const receiptPreviewRef = useRef<HTMLDivElement | null>(null);
+
+  // Checkout (Must Try!) state (settings/checkout)
+  const [checkoutSettings, setCheckoutSettings] = useState<CheckoutSettings>(() => ({
+    mustTry: { ...DEFAULT_CHECKOUT_SETTINGS.mustTry }
+  }));
+  const [persistedCheckoutSettings, setPersistedCheckoutSettings] = useState<CheckoutSettings>(() => ({
+    mustTry: { ...DEFAULT_CHECKOUT_SETTINGS.mustTry }
+  }));
 
   // Merchants for category shop count chips & delete migration
   const [merchants, setMerchants] = useState<Merchant[]>([]);
@@ -356,10 +367,11 @@ export const CuisinesCategories: React.FC = () => {
       try {
         setLoading(true);
         const actor = adminProfile?.name || adminProfile?.uid || 'Administrator';
-        const [{ data }, designerSnap, receiptSnap, mSnap] = await Promise.all([
+        const [{ data }, designerSnap, receiptSnap, checkoutSnap, mSnap] = await Promise.all([
           loadOrInitMainCategories(actor, true),
           getDoc(doc(db, 'settings', 'appDesigner')),
           getDoc(doc(db, 'settings', 'receipt')),
+          getDoc(doc(db, 'settings', 'checkout')),
           getDocs(collection(db, 'merchants'))
         ]);
 
@@ -392,6 +404,24 @@ export const CuisinesCategories: React.FC = () => {
           : normalizeReceiptConfig(DEFAULT_RECEIPT_CONFIG);
         setReceiptConfig(initialReceipt);
         setPersistedReceiptConfig(normalizeReceiptConfig(initialReceipt));
+
+        const initialCheckout: CheckoutSettings = checkoutSnap.exists()
+          ? {
+              mustTry: {
+                enabled: checkoutSnap.data().mustTry?.enabled !== false,
+                title:
+                  checkoutSnap.data().mustTry?.title || DEFAULT_CHECKOUT_SETTINGS.mustTry.title,
+                description:
+                  checkoutSnap.data().mustTry?.description ||
+                  DEFAULT_CHECKOUT_SETTINGS.mustTry.description,
+                maxItems: Number(
+                  checkoutSnap.data().mustTry?.maxItems ?? DEFAULT_CHECKOUT_SETTINGS.mustTry.maxItems
+                )
+              }
+            }
+          : { mustTry: { ...DEFAULT_CHECKOUT_SETTINGS.mustTry } };
+        setCheckoutSettings(initialCheckout);
+        setPersistedCheckoutSettings({ mustTry: { ...initialCheckout.mustTry } });
 
         const mList: Merchant[] = [];
         mSnap.forEach((d) => {
@@ -458,6 +488,13 @@ export const CuisinesCategories: React.FC = () => {
     return JSON.stringify(receiptConfig) !== JSON.stringify(persistedReceiptConfig);
   }, [receiptConfig, persistedReceiptConfig]);
 
+  const hasCheckoutChanges = useMemo(() => {
+    return (
+      JSON.stringify(checkoutSettings.mustTry) !==
+      JSON.stringify(persistedCheckoutSettings.mustTry)
+    );
+  }, [checkoutSettings, persistedCheckoutSettings]);
+
   const activeTabHasChanges =
     activeTab === 'categories'
       ? hasCategoryChanges
@@ -465,6 +502,8 @@ export const CuisinesCategories: React.FC = () => {
       ? hasLayoutChanges
       : activeTab === 'receipts'
       ? hasReceiptChanges
+      : activeTab === 'checkout'
+      ? hasCheckoutChanges
       : false;
 
   const setTabAndSyncUrl = (nextTab: DesignerTab) => {
@@ -724,6 +763,13 @@ export const CuisinesCategories: React.FC = () => {
       return;
     }
 
+    if (activeTab === 'checkout') {
+      setCheckoutSettings({ mustTry: { ...persistedCheckoutSettings.mustTry } });
+      setSavedBanner(false);
+      showSuccess('Discarded unsaved Checkout (Must Try!) changes.');
+      return;
+    }
+
     setReceiptConfig(normalizeReceiptConfig(persistedReceiptConfig));
     setSavedBanner(false);
     showSuccess('Discarded unsaved receipt changes.');
@@ -743,6 +789,13 @@ export const CuisinesCategories: React.FC = () => {
       setReceiptConfig(normalizeReceiptConfig(DEFAULT_RECEIPT_CONFIG));
       setResetModalOpen(false);
       showSuccess('Reset receipt design to defaults. Click Save to apply.');
+      return;
+    }
+
+    if (activeTab === 'checkout') {
+      setCheckoutSettings({ mustTry: { ...DEFAULT_CHECKOUT_SETTINGS.mustTry } });
+      setResetModalOpen(false);
+      showSuccess('Reset Checkout (Must Try!) to defaults. Click Save to apply.');
       return;
     }
 
@@ -968,6 +1021,42 @@ export const CuisinesCategories: React.FC = () => {
         setLayoutUpdatedAt(localNow);
         setSavedBanner(true);
         showSuccess('Saved Shop layout!');
+        return;
+      }
+
+      if (activeTab === 'checkout') {
+        const mustTry = checkoutSettings.mustTry || DEFAULT_CHECKOUT_SETTINGS.mustTry;
+        const cleanCheckout: CheckoutSettings = {
+          mustTry: {
+            enabled: Boolean(mustTry.enabled),
+            title: mustTry.title?.trim() || 'Must try!',
+            description:
+              mustTry.description?.trim() || 'Add a favorite from this shop to go with your order',
+            maxItems: Math.min(12, Math.max(1, Number(mustTry.maxItems) || 8))
+          }
+        };
+        await setDoc(
+          doc(db, 'settings', 'checkout'),
+          {
+            ...cleanCheckout,
+            updatedAt: now,
+            updatedBy: adminProfile?.email || updatedBy
+          },
+          { merge: true }
+        );
+        await logAuditEvent({
+          adminId: adminProfile?.uid || 'admin',
+          adminName: adminProfile?.name || 'Administrator',
+          adminEmail: adminProfile?.email,
+          action: 'UPDATE_CHECKOUT_SETTINGS',
+          entityType: 'settings',
+          entityId: 'checkout',
+          details: `Updated checkout Must Try recommendations (enabled: ${cleanCheckout.mustTry.enabled}, maxItems: ${cleanCheckout.mustTry.maxItems})`
+        });
+        setCheckoutSettings(cleanCheckout);
+        setPersistedCheckoutSettings({ mustTry: { ...cleanCheckout.mustTry } });
+        setSavedBanner(true);
+        showSuccess('Saved Checkout (Must Try!) settings!');
         return;
       }
 
@@ -1265,6 +1354,26 @@ export const CuisinesCategories: React.FC = () => {
               <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-purple-500 text-white tabular-nums">
                 {pendingPromoRequestsCount}
               </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleRequestTabSwitch('checkout')}
+            className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+              activeTab === 'checkout'
+                ? 'bg-gray-900 text-white dark:bg-amber-400 dark:text-black shadow-xs'
+                : 'text-gray-600 dark:text-zinc-400 hover:bg-gray-200/60 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Checkout (Must Try!)</span>
+            {hasCheckoutChanges && (
+              <span
+                className="w-2 h-2 rounded-full bg-amber-500 shrink-0"
+                title="Unsaved changes"
+                aria-label="Unsaved changes"
+              />
             )}
           </button>
         </div>
@@ -1953,9 +2062,24 @@ export const CuisinesCategories: React.FC = () => {
           loading={loading}
           previewRef={receiptPreviewRef}
         />
-      ) : (
+      ) : activeTab === 'banners' ? (
         /* ======================== BANNERS AND PROMOS TAB ======================== */
         <BannersPromos />
+      ) : (
+        /* ======================== CHECKOUT (MUST TRY!) TAB ======================== */
+        <CheckoutMustTryTab
+          checkoutSettings={checkoutSettings}
+          onSettingsChange={(cfg) => {
+            setCheckoutSettings(cfg);
+            setSavedBanner(false);
+          }}
+          onSaved={(saved) => {
+            setCheckoutSettings(saved);
+            setPersistedCheckoutSettings({ mustTry: { ...saved.mustTry } });
+            setSavedBanner(true);
+          }}
+          loading={loading}
+        />
       )}
 
       {/* Add Category Modal */}
@@ -2103,6 +2227,8 @@ export const CuisinesCategories: React.FC = () => {
               ? 'Reset Shop layout to 2 columns?'
               : activeTab === 'receipts'
               ? 'Reset receipt design to defaults?'
+              : activeTab === 'checkout'
+              ? 'Reset Checkout (Must Try!) to defaults?'
               : `Reset ${activeGroup === 'food' ? 'Food' : 'Convenience'} categories to defaults?`
           }
           message={
@@ -2110,6 +2236,8 @@ export const CuisinesCategories: React.FC = () => {
               ? 'This sets Delivio Mart convenience shop grid back to the recommended 2 columns. Click Save afterward to apply to Firestore.'
               : activeTab === 'receipts'
               ? 'This restores the default thermal receipt header, footer, visibility toggles, and copy labels. Click Save afterward to apply to Firestore.'
+              : activeTab === 'checkout'
+              ? 'This restores default Must Try! recommendations title, description, and 8-item limit. Click Save afterward to apply to Firestore.'
               : `This restores the default ${
                   activeGroup === 'food' ? 'Food' : 'Convenience'
                 } categories, names, order, and asset image URLs. Click Save afterward to apply to Firestore.`
@@ -2138,6 +2266,8 @@ export const CuisinesCategories: React.FC = () => {
               ? 'Categories'
               : activeTab === 'layout'
               ? 'Shop layout'
+              : activeTab === 'checkout'
+              ? 'Checkout (Must Try!)'
               : 'Receipts'
           }. Your draft edits will remain marked with an unsaved dot until you return to save or discard them.`}
           confirmLabel="Switch Tab"

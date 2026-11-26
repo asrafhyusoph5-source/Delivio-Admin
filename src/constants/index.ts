@@ -1,4 +1,14 @@
-import { OrderServiceType, DispatchSettings, ReceiptDesignConfig, CheckoutSettings, CommissionSettings } from '../types';
+import {
+  OrderServiceType,
+  DispatchSettings,
+  ReceiptDesignConfig,
+  CheckoutSettings,
+  CommissionSettings,
+  JobFairSettings,
+  JobWorkType,
+  JobSalaryPeriod,
+  JobApplicationStatus
+} from '../types';
 
 export type VehicleType = 'motorcycle' | 'tricycle' | 'car4' | 'car8';
 
@@ -280,6 +290,54 @@ export const DEFAULT_CHECKOUT_SETTINGS: CheckoutSettings = {
     maxItems: 8
   }
 };
+
+export const JOB_WORK_TYPES: { id: JobWorkType; label: string }[] = [
+  { id: 'full-time', label: 'Full-time' },
+  { id: 'part-time', label: 'Part-time' },
+  { id: 'gig', label: 'Gig / Shift' },
+  { id: 'contract', label: 'Contract' },
+  { id: 'internship', label: 'Internship' }
+];
+
+export const JOB_SALARY_PERIODS: { id: JobSalaryPeriod; label: string }[] = [
+  { id: 'hour', label: 'Per hour' },
+  { id: 'day', label: 'Per day' },
+  { id: 'week', label: 'Per week' },
+  { id: 'month', label: 'Per month' }
+];
+
+export const JOB_APPLICATION_STATUSES: { id: JobApplicationStatus; label: string }[] = [
+  { id: 'new', label: 'New' },
+  { id: 'viewed', label: 'Viewed' },
+  { id: 'shortlisted', label: 'Shortlisted' },
+  { id: 'interview', label: 'Interview' },
+  { id: 'hired', label: 'Hired' },
+  { id: 'rejected', label: 'Rejected' },
+  { id: 'withdrawn', label: 'Withdrawn' }
+];
+
+export const JOB_CATEGORIES: string[] = [
+  'Food & Beverage',
+  'Retail & Sales',
+  'Delivery & Logistics',
+  'Hospitality & Tourism',
+  'Customer Service',
+  'Admin & Office',
+  'Skilled Trades',
+  'Healthcare & Wellness',
+  'Tech & Digital',
+  'Other'
+];
+
+export const DEFAULT_JOB_FAIR_SETTINGS: JobFairSettings = {
+  defaultExpiryDays: 30,
+  maxOpenJobsPerShop: 5,
+  autoCloseExpired: true,
+  bannedWords: [],
+  privacyNotice:
+    'Your application details (name, contact information, resume, and message) are shared only with the hiring employer or shop for recruitment purposes.'
+};
+
 
 
 

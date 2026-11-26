@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import {
   db,
   doc,
@@ -28,11 +28,11 @@ import {
 import type {
   PlatformSettings,
   OrderServiceType,
+  PlatformServiceKey,
   PlatformVatConfig,
   PlatformVatBase,
   DispatchSettings,
   DeliveryOptionType,
-  CheckoutSettings,
   City,
   MainCategoriesDoc,
   MainCategoryItem
@@ -42,16 +42,15 @@ import {
   SERVICES_BY_VEHICLE,
   DEFAULT_TAXI_RATES,
   DEFAULT_DISPATCH_SETTINGS,
-  DEFAULT_CHECKOUT_SETTINGS,
   DEFAULT_COMMISSION_SETTINGS,
   type VehicleType
 } from '../constants';
 import { DEFAULT_SCHEMA2_SERVICES } from '../utils/pricingV2';
 import { cleanupExpiredChats } from '../utils/chatCleanup';
-import { CheckoutMustTryTab } from '../components/settings/CheckoutMustTryTab';
 import { StaffTab } from '../components/settings/StaffTab';
 import { DataHealthCheckPanel } from '../components/settings/DataHealthCheckPanel';
 import { FixDriversPanel } from '../components/settings/FixDriversPanel';
+import { ServiceAvailabilityCheckPanel } from '../components/settings/ServiceAvailabilityCheckPanel';
 import { CityServicesMatrix } from './ServicesByCity';
 import {
   Settings as SettingsIcon,
@@ -187,13 +186,14 @@ export const Settings: React.FC = () => {
   const [itemCatFixResult, setItemCatFixResult] = useState<string | null>(null);
 
   // Platform Service Switches
-  const [platformServices, setPlatformServices] = useState<Record<OrderServiceType, boolean>>({
+  const [platformServices, setPlatformServices] = useState<Record<PlatformServiceKey, boolean>>({
     food: true,
     convenience: true,
     parcel: true,
     pabili: true,
     request_rider: true,
-    taxi: true
+    taxi: true,
+    jobfair: true
   });
 
   const [platformTaxiVehicles, setPlatformTaxiVehicles] = useState<Record<VehicleType, boolean>>({
@@ -224,9 +224,10 @@ export const Settings: React.FC = () => {
   const [scheduledReleaseLeadMinutes, setScheduledReleaseLeadMinutes] = useState<number>(0);
 
   // Sub-Tab Navigation
-  type SettingsTab = 'general' | 'checkout' | 'dispatch' | 'taxes' | 'services' | 'staff' | 'tools';
-  const validTabs: SettingsTab[] = ['general', 'checkout', 'dispatch', 'taxes', 'services', 'staff', 'tools'];
-  const tabParam = searchParams.get('tab') as SettingsTab | null;
+  type SettingsTab = 'general' | 'dispatch' | 'taxes' | 'services' | 'staff' | 'tools';
+  const validTabs: SettingsTab[] = ['general', 'dispatch', 'taxes', 'services', 'staff', 'tools'];
+  const rawTabParam = searchParams.get('tab');
+  const tabParam = rawTabParam as SettingsTab | null;
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(
     tabParam && validTabs.includes(tabParam) ? tabParam : 'general'
   );
@@ -237,10 +238,6 @@ export const Settings: React.FC = () => {
       setSettingsTab(param);
     }
   }, [searchParams]);
-
-  // Checkout Settings (settings/checkout)
-  const [checkoutSettings, setCheckoutSettings] = useState<CheckoutSettings>(DEFAULT_CHECKOUT_SETTINGS);
-  const [loadingCheckout, setLoadingCheckout] = useState<boolean>(true);
 
   // Initialize DB state
   const [initDbModalOpen, setInitDbModalOpen] = useState(false);
@@ -434,7 +431,8 @@ export const Settings: React.FC = () => {
               parcel: dt.services.parcel !== false,
               pabili: dt.services.pabili !== false,
               request_rider: dt.services.request_rider !== false,
-              taxi: dt.services.taxi !== false
+              taxi: dt.services.taxi !== false,
+              jobfair: dt.services.jobfair !== false
             });
           }
 
@@ -531,27 +529,6 @@ export const Settings: React.FC = () => {
           setLoadingDispatch(false);
         }
 
-        // Fetch settings/checkout
-        try {
-          setLoadingCheckout(true);
-          const cRef = doc(db, 'settings', 'checkout');
-          const cSnap = await getDoc(cRef);
-          if (cSnap.exists()) {
-            const dt = cSnap.data();
-            setCheckoutSettings({
-              mustTry: {
-                enabled: dt.mustTry?.enabled !== false,
-                title: dt.mustTry?.title || DEFAULT_CHECKOUT_SETTINGS.mustTry.title,
-                description: dt.mustTry?.description || DEFAULT_CHECKOUT_SETTINGS.mustTry.description,
-                maxItems: Number(dt.mustTry?.maxItems ?? DEFAULT_CHECKOUT_SETTINGS.mustTry.maxItems)
-              }
-            });
-          }
-        } catch (e) {
-          console.warn('Failed to load settings/checkout:', e);
-        } finally {
-          setLoadingCheckout(false);
-        }
 
         // Fetch settings/appLinks
         try {
@@ -1415,7 +1392,7 @@ export const Settings: React.FC = () => {
   };
 
   // Toggle single platform service
-  const togglePlatformService = (svc: OrderServiceType) => {
+  const togglePlatformService = (svc: PlatformServiceKey) => {
     setPlatformServices((prev) => ({
       ...prev,
       [svc]: !prev[svc]
@@ -1559,7 +1536,8 @@ export const Settings: React.FC = () => {
         parcel: existingData.services?.parcel ?? true,
         pabili: existingData.services?.pabili ?? true,
         request_rider: existingData.services?.request_rider ?? true,
-        taxi: existingData.services?.taxi ?? true
+        taxi: existingData.services?.taxi ?? true,
+        jobfair: existingData.services?.jobfair ?? true
       };
 
       const mergedTaxiVehicles = {
@@ -1726,7 +1704,8 @@ export const Settings: React.FC = () => {
             parcel: true,
             pabili: true,
             request_rider: true,
-            taxi: true
+            taxi: true,
+            jobfair: true
           },
           taxiVehicles: {
             motorcycle: true,
@@ -1760,6 +1739,10 @@ export const Settings: React.FC = () => {
     }
   };
 
+  if (rawTabParam === 'checkout') {
+    return <Navigate to="/categories?tab=checkout" replace />;
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -1776,7 +1759,6 @@ export const Settings: React.FC = () => {
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-gray-200 dark:border-zinc-800">
         {[
           { id: 'general' as const, label: 'General', icon: SettingsIcon },
-          { id: 'checkout' as const, label: 'Checkout (Must Try!)', icon: Sparkles },
           { id: 'dispatch' as const, label: 'Dispatch', icon: Compass },
           { id: 'taxes' as const, label: 'Taxes', icon: Percent },
           { id: 'services' as const, label: 'Service Switches', icon: Layers },
@@ -1813,15 +1795,6 @@ export const Settings: React.FC = () => {
       {/* STAFF & ROLES TAB */}
       {settingsTab === 'staff' && (
         <StaffTab />
-      )}
-
-      {/* CHECKOUT / MUST TRY! TAB */}
-      {settingsTab === 'checkout' && (
-        <CheckoutMustTryTab
-          checkoutSettings={checkoutSettings}
-          onSettingsChange={setCheckoutSettings}
-          loading={loadingCheckout}
-        />
       )}
 
       {/* GENERAL PLATFORM CONFIGURATION TAB */}
@@ -3566,12 +3539,13 @@ export const Settings: React.FC = () => {
           </h4>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
             {[
-              { id: 'food' as OrderServiceType, label: 'Delivio Food', subtitle: 'Food Delivery', desc: 'Restaurant meals & drinks' },
-              { id: 'convenience' as OrderServiceType, label: 'Delivio Mart', subtitle: 'Convenience Store', desc: 'Grocery & daily essentials' },
-              { id: 'parcel' as OrderServiceType, label: 'Delivio Parcel', subtitle: 'Parcel Express', desc: 'Package courier services' },
-              { id: 'pabili' as OrderServiceType, label: 'Delivio Pabili', subtitle: 'Pabili Service', desc: 'Custom buy errands' },
-              { id: 'request_rider' as OrderServiceType, label: 'Delivio Instant', subtitle: 'Request a Rider (merchant button)', desc: 'Point-to-point dedicated driver' },
-              { id: 'taxi' as OrderServiceType, label: 'Delivio Taxi', subtitle: 'Taxi Service', desc: 'Passenger ride-hailing & transit' }
+              { id: 'food' as PlatformServiceKey, label: 'Delivio Food', subtitle: 'Food Delivery', desc: 'Restaurant meals & drinks' },
+              { id: 'convenience' as PlatformServiceKey, label: 'Delivio Mart', subtitle: 'Convenience Store', desc: 'Grocery & daily essentials' },
+              { id: 'parcel' as PlatformServiceKey, label: 'Delivio Parcel', subtitle: 'Parcel Express', desc: 'Package courier services' },
+              { id: 'pabili' as PlatformServiceKey, label: 'Delivio Pabili', subtitle: 'Pabili Service', desc: 'Custom buy errands' },
+              { id: 'request_rider' as PlatformServiceKey, label: 'Delivio Instant', subtitle: 'Request a Rider (merchant button)', desc: 'Point-to-point dedicated driver' },
+              { id: 'taxi' as PlatformServiceKey, label: 'Delivio Taxi', subtitle: 'Taxi Service', desc: 'Passenger ride-hailing & transit' },
+              { id: 'jobfair' as PlatformServiceKey, label: 'Delivio Job Fair', subtitle: 'Jobs & Hiring', desc: 'Local & global job listings' }
             ].map((svc) => {
               const isEnabled = platformServices[svc.id] !== false;
               return (
@@ -3665,6 +3639,18 @@ export const Settings: React.FC = () => {
             embeddedInSettings={true}
           />
         </div>
+
+        {/* 4. Service Availability Check ("Why can't customers book this?") */}
+        <ServiceAvailabilityCheckPanel
+          platformServices={platformServices}
+          platformTaxiVehicles={platformTaxiVehicles}
+          onPlatformServiceEnabled={(svc) =>
+            setPlatformServices((prev) => ({ ...prev, [svc]: true }))
+          }
+          onPlatformTaxiVehicleEnabled={(vt) =>
+            setPlatformTaxiVehicles((prev) => ({ ...prev, [vt]: true }))
+          }
+        />
       </div>
       )}
 

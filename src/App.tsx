@@ -30,6 +30,7 @@ import { CuisinesCategories } from './pages/CuisinesCategories';
 import { PosSales } from './pages/PosSales';
 import { RiderReports } from './pages/RiderReports';
 import { Offers } from './pages/Offers';
+import { JobFair } from './pages/JobFair';
 
 export default function App() {
   return (
@@ -55,6 +56,7 @@ export default function App() {
                     <Route path="schedule-sessions" element={<Navigate to="/offers?tab=schedule" replace />} />
                     <Route path="quests" element={<Navigate to="/offers?tab=quests" replace />} />
                     <Route path="offers" element={<Offers />} />
+                    <Route path="job-fair" element={<JobFair />} />
                     <Route path="applications" element={<Applications />} />
                     <Route path="rates" element={<DeliveryRates />} />
                     <Route path="services-by-city" element={<Navigate to="/settings?tab=services" replace />} />

@@ -16,6 +16,7 @@ interface BadgeCountsContextType {
   openTicketsCount: number;
   pendingRiderReportsCount: number;
   pendingSessionClaimsCount: number;
+  pendingJobsCount: number;
   recentUnreadNotifications: AdminNotification[];
 }
 
@@ -35,6 +36,7 @@ export const BadgeCountsProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [openTicketsCount, setOpenTicketsCount] = useState(0);
   const [pendingRiderReportsCount, setPendingRiderReportsCount] = useState(0);
   const [pendingSessionClaimsCount, setPendingSessionClaimsCount] = useState(0);
+  const [pendingJobsCount, setPendingJobsCount] = useState(0);
   const [recentUnreadNotifications, setRecentUnreadNotifications] = useState<AdminNotification[]>([]);
 
   useEffect(() => {
@@ -193,6 +195,19 @@ export const BadgeCountsProvider: React.FC<{ children: React.ReactNode }> = ({ c
       (err) => console.error('Error listening to sessionClaims:', err)
     );
 
+    // 11. Pending Job Fair listings
+    const qPendingJobs = query(
+      collection(db, 'jobs'),
+      where('status', '==', 'pending')
+    );
+    const unsubPendingJobs = onSnapshot(
+      qPendingJobs,
+      (snap) => {
+        setPendingJobsCount(snap.size);
+      },
+      (err) => console.error('Error listening to pending jobs:', err)
+    );
+
     return () => {
       unsubMerchantApps();
       unsubRiderApps();
@@ -204,6 +219,7 @@ export const BadgeCountsProvider: React.FC<{ children: React.ReactNode }> = ({ c
       unsubSupport();
       unsubOrderReports();
       unsubSessionClaims();
+      unsubPendingJobs();
     };
   }, [currentUser, adminProfile]);
 
@@ -222,6 +238,7 @@ export const BadgeCountsProvider: React.FC<{ children: React.ReactNode }> = ({ c
         openTicketsCount,
         pendingRiderReportsCount,
         pendingSessionClaimsCount,
+        pendingJobsCount,
         recentUnreadNotifications
       }}
     >

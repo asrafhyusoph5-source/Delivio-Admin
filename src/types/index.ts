@@ -47,6 +47,7 @@ export interface UserAddress {
 }
 
 export type OrderServiceType = 'food' | 'convenience' | 'parcel' | 'pabili' | 'request_rider' | 'taxi';
+export type PlatformServiceKey = OrderServiceType | 'jobfair';
 
 export type OrderStatus =
   | 'Placed Order'
@@ -385,6 +386,8 @@ export interface Merchant {
   branchName?: string;
   branchCode?: string;
   branchSetupDone?: boolean;
+  jobsTrusted?: boolean;
+  jobsBlocked?: boolean;
   createdAt?: any;
 }
 
@@ -721,6 +724,7 @@ export interface ServiceRatesV2 {
 
 export interface ParcelVehicleRatesV2 extends ServiceRatesV2 {
   maxWeightKg: number;
+  active?: boolean;
 }
 
 export interface TaxiVehicleRatesV2 extends ServiceRatesV2 {
@@ -1549,6 +1553,112 @@ export interface SessionClaim {
   breakdown?: SessionClaimBreakdown;
   note?: string;
 }
+
+export type JobReach = 'local' | 'global';
+export type JobWorkType = 'full-time' | 'part-time' | 'gig' | 'contract' | 'internship';
+export type JobSalaryPeriod = 'hour' | 'day' | 'week' | 'month';
+export type JobApplyMethod = 'in_app' | 'phone' | 'email';
+export type JobStatus = 'pending' | 'open' | 'closed' | 'rejected';
+export type JobApplicationStatus =
+  | 'new'
+  | 'viewed'
+  | 'shortlisted'
+  | 'interview'
+  | 'hired'
+  | 'rejected'
+  | 'withdrawn';
+export type JobReportStatus = 'open' | 'closed';
+
+export interface JobSalary {
+  min: number | null;
+  max: number | null;
+  period: JobSalaryPeriod;
+  hidden: boolean;
+}
+
+export interface JobApplyConfig {
+  method: JobApplyMethod;
+  phone?: string | null;
+  email?: string | null;
+}
+
+export interface JobPosting {
+  id: string;
+  title: string;
+  company: string;
+  merchantId: string | null;
+  postedBy: 'merchant' | 'admin';
+  postedByName: string;
+  cityId: string;
+  cityName: string;
+  reach: JobReach;
+  remote: boolean;
+  workType: JobWorkType | string;
+  category: string;
+  salary: JobSalary;
+  vacancies: number;
+  description: string;
+  requirements: string[];
+  benefits: string[];
+  address: string;
+  lat: number | null;
+  lng: number | null;
+  apply: JobApplyConfig;
+  deadline?: any;
+  startDate?: any;
+  expiresAt?: any;
+  status: JobStatus;
+  rejectReason?: string | null;
+  featured: boolean;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface JobApplication {
+  id: string; // {jobId}_{applicantUid}
+  jobId: string;
+  jobTitle: string;
+  jobMerchantId?: string | null;
+  applicantId: string;
+  name: string;
+  phone?: string;
+  email?: string;
+  message?: string;
+  skills: string[];
+  experience?: string;
+  resumeUrl?: string | null;
+  status: JobApplicationStatus;
+  employerNote?: string | null;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface JobReport {
+  id: string;
+  jobId: string;
+  reporterId: string;
+  reason: string;
+  details?: string;
+  status: JobReportStatus;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface SavedJob {
+  jobId: string;
+  savedAt?: any;
+}
+
+export interface JobFairSettings {
+  defaultExpiryDays: number;
+  maxOpenJobsPerShop: number;
+  autoCloseExpired: boolean;
+  bannedWords: string[];
+  privacyNotice: string;
+  updatedAt?: any;
+  updatedBy?: string;
+}
+
 
 
 

@@ -14,7 +14,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { logAuditEvent } from '../utils/audit';
 import { nowTs } from '../utils/date';
-import type { City, Merchant, Rider, OrderServiceType } from '../types';
+import type { City, Merchant, Rider, OrderServiceType, PlatformServiceKey } from '../types';
 import { SERVICES_BY_VEHICLE, type VehicleType } from '../constants';
 import {
   Layers,
@@ -35,12 +35,13 @@ import {
   ShoppingBag,
   Package,
   Bike,
-  Zap
+  Zap,
+  Briefcase
 } from 'lucide-react';
 import { ConfirmationModal } from '../components/common/ConfirmationModal';
 
 export interface CityServiceConfig {
-  id: OrderServiceType;
+  id: PlatformServiceKey;
   label: string;
   subtitle?: string;
   description: string;
@@ -92,6 +93,13 @@ export const CITY_SERVICES_LIST: CityServiceConfig[] = [
     subtitle: 'Taxi Service',
     description: 'Passenger rides & hailing',
     icon: Car
+  },
+  {
+    id: 'jobfair',
+    label: 'Delivio Job Fair',
+    subtitle: 'Jobs & Hiring',
+    description: 'Local & global job listings',
+    icon: Briefcase
   }
 ];
 
@@ -125,7 +133,8 @@ export const CityServicesMatrix: React.FC<CityServicesMatrixProps> = ({
     parcel: true,
     pabili: true,
     request_rider: true,
-    taxi: true
+    taxi: true,
+    jobfair: true
   });
   const [loadingPlatform, setLoadingPlatform] = useState(true);
 
@@ -159,7 +168,8 @@ export const CityServicesMatrix: React.FC<CityServicesMatrixProps> = ({
             parcel: dt.services.parcel !== false,
             pabili: dt.services.pabili !== false,
             request_rider: dt.services.request_rider !== false,
-            taxi: dt.services.taxi !== false
+            taxi: dt.services.taxi !== false,
+            jobfair: dt.services.jobfair !== false
           });
         }
       }
@@ -222,24 +232,27 @@ export const CityServicesMatrix: React.FC<CityServicesMatrixProps> = ({
         }
       });
 
-      // 2. Fetch active drivers in this city
-      const ridersSnap = await getDocs(collection(db, 'riders'));
+      // 2. Fetch active drivers in this city (only for dispatch/delivery services)
       const activeCityRiders: Rider[] = [];
-      ridersSnap.forEach((docSnap) => {
-        const r = { id: docSnap.id, ...docSnap.data() } as Rider;
-        if (r.cityId === city.id && r.status === 'active') {
-          // Check if driver provides this service (allowed, active, or vehicle compatible)
-          const hasAllowed = Array.isArray(r.allowedServices) && r.allowedServices.includes(service.id);
-          const hasActive = Array.isArray(r.activeServices) && r.activeServices.includes(service.id);
-          const vType = (r.vehicleType || 'motorcycle') as VehicleType;
-          const vAllowed = SERVICES_BY_VEHICLE[vType] || [];
-          const isVehicleCapable = vAllowed.includes(service.id);
+      if (service.id !== 'jobfair') {
+        const orderSvcId = service.id as OrderServiceType;
+        const ridersSnap = await getDocs(collection(db, 'riders'));
+        ridersSnap.forEach((docSnap) => {
+          const r = { id: docSnap.id, ...docSnap.data() } as Rider;
+          if (r.cityId === city.id && r.status === 'active') {
+            // Check if driver provides this service (allowed, active, or vehicle compatible)
+            const hasAllowed = Array.isArray(r.allowedServices) && r.allowedServices.includes(orderSvcId);
+            const hasActive = Array.isArray(r.activeServices) && r.activeServices.includes(orderSvcId);
+            const vType = (r.vehicleType || 'motorcycle') as VehicleType;
+            const vAllowed = SERVICES_BY_VEHICLE[vType] || [];
+            const isVehicleCapable = vAllowed.includes(orderSvcId);
 
-          if (hasAllowed || hasActive || isVehicleCapable) {
-            activeCityRiders.push(r);
+            if (hasAllowed || hasActive || isVehicleCapable) {
+              activeCityRiders.push(r);
+            }
           }
-        }
-      });
+        });
+      }
 
       setImpactModal((prev) =>
         prev

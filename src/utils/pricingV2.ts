@@ -80,6 +80,7 @@ export interface ServiceRatesV2Draft {
 
 export interface ParcelVehicleRatesV2Draft extends ServiceRatesV2Draft {
   maxWeightKg: NullableNum;
+  active: boolean;
 }
 
 export interface TaxiVehicleRatesV2Draft extends ServiceRatesV2Draft {
@@ -150,7 +151,8 @@ export const DEFAULT_SCHEMA2_SERVICES: DeliveryRatesV2Services = {
       serviceFee: { mode: 'flat', value: 10 },
       peak: { enabled: false, multiplier: 1.2 },
       night: { enabled: false, surcharge: 25 },
-      maxWeightKg: 20
+      maxWeightKg: 20,
+      active: true
     },
     sedan: {
       delivery: { baseFare: 120, includedKm: 2, perKm: 18, minFee: 120, maxFee: 1500 },
@@ -158,7 +160,8 @@ export const DEFAULT_SCHEMA2_SERVICES: DeliveryRatesV2Services = {
       serviceFee: { mode: 'flat', value: 20 },
       peak: { enabled: false, multiplier: 1.2 },
       night: { enabled: false, surcharge: 25 },
-      maxWeightKg: 100
+      maxWeightKg: 100,
+      active: true
     }
   },
   taxi: {
@@ -251,8 +254,8 @@ export function createEmptyServicesDraft(): DeliveryRatesV2ServicesDraft {
     pabili: emptyServiceDraft(true),
     instant: emptyServiceDraft(false),
     parcel: {
-      motorcycle: { ...emptyServiceDraft(false), maxWeightKg: null },
-      sedan: { ...emptyServiceDraft(false), maxWeightKg: null }
+      motorcycle: { ...emptyServiceDraft(false), maxWeightKg: null, active: true },
+      sedan: { ...emptyServiceDraft(false), maxWeightKg: null, active: true }
     },
     taxi: {
       motorcycle: { ...emptyServiceDraft(false), extraStopFee: null, active: true },
@@ -326,11 +329,13 @@ export function parseDocToDraftServices(rawDoc: any): {
       parcel: {
         motorcycle: {
           ...parseServiceDraft(svcs.parcel?.motorcycle, false),
-          maxWeightKg: toNullableNum(svcs.parcel?.motorcycle?.maxWeightKg)
+          maxWeightKg: toNullableNum(svcs.parcel?.motorcycle?.maxWeightKg),
+          active: svcs.parcel?.motorcycle?.active !== false
         },
         sedan: {
           ...parseServiceDraft(svcs.parcel?.sedan, false),
-          maxWeightKg: toNullableNum(svcs.parcel?.sedan?.maxWeightKg)
+          maxWeightKg: toNullableNum(svcs.parcel?.sedan?.maxWeightKg),
+          active: svcs.parcel?.sedan?.active !== false
         }
       },
       taxi: {
@@ -413,12 +418,14 @@ export function resolveDraftToSchema2Services(
         ...resolveServiceDraft(draft.parcel.motorcycle, DEFAULT_SCHEMA2_SERVICES.parcel.motorcycle, false),
         maxWeightKg:
           draft.parcel.motorcycle.maxWeightKg ??
-          DEFAULT_SCHEMA2_SERVICES.parcel.motorcycle.maxWeightKg
+          DEFAULT_SCHEMA2_SERVICES.parcel.motorcycle.maxWeightKg,
+        active: draft.parcel.motorcycle.active !== false
       },
       sedan: {
         ...resolveServiceDraft(draft.parcel.sedan, DEFAULT_SCHEMA2_SERVICES.parcel.sedan, false),
         maxWeightKg:
-          draft.parcel.sedan.maxWeightKg ?? DEFAULT_SCHEMA2_SERVICES.parcel.sedan.maxWeightKg
+          draft.parcel.sedan.maxWeightKg ?? DEFAULT_SCHEMA2_SERVICES.parcel.sedan.maxWeightKg,
+        active: draft.parcel.sedan.active !== false
       }
     },
     taxi: {
@@ -562,7 +569,8 @@ export function buildLegacyToV2Migration(rawDoc: any): {
 
   const mapOldParcel = (raw: any, def: ParcelVehicleRatesV2): ParcelVehicleRatesV2 => ({
     ...mapOldService(raw, def, false),
-    maxWeightKg: Number(raw?.maxWeightKg ?? def.maxWeightKg) || def.maxWeightKg
+    maxWeightKg: Number(raw?.maxWeightKg ?? def.maxWeightKg) || def.maxWeightKg,
+    active: true
   });
 
   const rawRideRates = rawDoc?.rideRates || {};
@@ -585,7 +593,7 @@ export function buildLegacyToV2Migration(rawDoc: any): {
       peak: { ...peakFallback },
       night: { ...nightFallback },
       extraStopFee: Number(oldT?.perStopFee ?? def.extraStopFee),
-      active: oldT?.enabled !== false
+      active: true
     };
   };
 
@@ -645,14 +653,14 @@ export function buildLegacyToV2Migration(rawDoc: any): {
     {
       serviceLabel: 'Parcel (Motorcycle)',
       beforeSummary: `${fmtOldDelivery(oldParcelMoto)} • Fee ${fmtOldServiceFee(oldParcelMoto, DEFAULT_SCHEMA2_SERVICES.parcel.motorcycle.serviceFee)}`,
-      afterSummary: `${fmtNewDelivery(migratedServices.parcel.motorcycle)} • Max ${migratedServices.parcel.motorcycle.maxWeightKg}kg`
+      afterSummary: `${fmtNewDelivery(migratedServices.parcel.motorcycle)} • Max ${migratedServices.parcel.motorcycle.maxWeightKg}kg • Active`
     },
     {
       serviceLabel: 'Parcel (Sedan)',
       beforeSummary: rawParcel.sedan
         ? `${fmtOldDelivery(rawParcel.sedan)} • Fee ${fmtOldServiceFee(rawParcel.sedan, DEFAULT_SCHEMA2_SERVICES.parcel.sedan.serviceFee)}`
         : 'Copied from Motorcycle (100kg)',
-      afterSummary: `${fmtNewDelivery(migratedServices.parcel.sedan)} • Max ${migratedServices.parcel.sedan.maxWeightKg}kg`
+      afterSummary: `${fmtNewDelivery(migratedServices.parcel.sedan)} • Max ${migratedServices.parcel.sedan.maxWeightKg}kg • Active`
     },
     ...(['motorcycle', 'tricycle', 'car4', 'car8'] as VehicleType[]).map((vt) => {
       const oldT = rawRideRates[vt];

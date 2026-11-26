@@ -22,7 +22,8 @@ import {
   LayoutGrid,
   CreditCard,
   AlertTriangle,
-  Gift
+  Gift,
+  Briefcase
 } from 'lucide-react';
 import { useBadgeCounts } from '../../context/BadgeCountsContext';
 import { useAuth } from '../../context/AuthContext';
@@ -48,7 +49,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     pendingChangeRequestsCount,
     openTicketsCount,
     pendingRiderReportsCount,
-    pendingSessionClaimsCount
+    pendingSessionClaimsCount,
+    pendingJobsCount
   } = useBadgeCounts();
 
   const role = adminProfile?.adminRole || (adminProfile?.role === 'admin' ? 'admin' : 'support');
@@ -92,6 +94,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: offersBadgeCount > 0 ? offersBadgeCount : undefined,
       badgeColor: 'bg-amber-500'
     },
+    {
+      name: 'Job Fair',
+      path: '/job-fair',
+      icon: Briefcase,
+      badge: pendingJobsCount > 0 ? pendingJobsCount : undefined,
+      badgeColor: 'bg-amber-500'
+    },
     { name: 'Inbox', path: '/inbox', icon: Mail },
     { name: 'Chats', path: '/chats', icon: MessageSquare },
     {
@@ -128,6 +137,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       '/rates',
       '/categories',
       '/offers',
+      '/job-fair',
       '/inbox',
       '/chats',
       '/support',
